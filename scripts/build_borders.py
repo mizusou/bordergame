@@ -20,8 +20,9 @@ COUNTRIES_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/
 BOUNDARIES_FILE = os.path.join(CACHE_DIR, "boundaries_10m.geojson")
 COUNTRIES_FILE = os.path.join(CACHE_DIR, "countries_50m.geojson")
 
-OUT_BORDERS_FILE = "src/data/borders.json"
-OUT_WORLD_REVEAL_FILE = "src/data/world_reveal.json"
+OUT_BORDERS_META_FILE = "src/data/borders_meta.json"
+OUT_BORDERS_DIR = "public/borders"
+OUT_WORLD_REVEAL_FILE = "public/world_reveal.json"
 
 EXCLUDED_ENTITIES = {
     "Hong Kong", "Macao", "Siachen Glacier", "Baikonur", "Sint Maarten", "St-Martin",
@@ -433,9 +434,48 @@ def main():
     borders_list.sort(key=lambda b: b['lengthKm'], reverse=True)
     print(f"Total processed valid borders: {len(borders_list)}")
 
-    with open(OUT_BORDERS_FILE, "w", encoding="utf-8") as f:
-        json.dump(borders_list, f, separators=(',', ':'))
-    print(f"Saved {OUT_BORDERS_FILE} ({os.path.getsize(OUT_BORDERS_FILE) / 1024:.1f} KB)")
+    os.makedirs(OUT_BORDERS_DIR, exist_ok=True)
+    for existing in os.listdir(OUT_BORDERS_DIR):
+        if existing.endswith(".json"):
+            os.remove(os.path.join(OUT_BORDERS_DIR, existing))
+
+    countries_idx_map = {}
+    countries_list = []
+
+    def get_country_idx(c_obj):
+        name = c_obj["name"]
+        if name not in countries_idx_map:
+            countries_idx_map[name] = len(countries_list)
+            countries_list.append(c_obj)
+        return countries_idx_map[name]
+
+    meta_borders = []
+    for i, b in enumerate(borders_list):
+        key = str(i)
+        geom_payload = {
+            "geometry": b["geometry"],
+            "endpoints": b["endpoints"],
+            "contextStubs": b["contextStubs"],
+        }
+        with open(os.path.join(OUT_BORDERS_DIR, f"{key}.json"), "w", encoding="utf-8") as gf:
+            json.dump(geom_payload, gf, separators=(',', ':'))
+
+        meta_borders.append({
+            "id": b["id"],
+            "key": key,
+            "a": get_country_idx(b["countryA"]),
+            "b": get_country_idx(b["countryB"]),
+            "lengthKm": b["lengthKm"],
+            "midpoint": b["midpoint"],
+            "sideAAnchor": b["sideAAnchor"],
+            "sideBAnchor": b["sideBAnchor"],
+            "stubCount": len(b["contextStubs"]),
+        })
+
+    with open(OUT_BORDERS_META_FILE, "w", encoding="utf-8") as f:
+        json.dump({"countries": countries_list, "borders": meta_borders}, f, separators=(',', ':'))
+    print(f"Saved {OUT_BORDERS_META_FILE} ({os.path.getsize(OUT_BORDERS_META_FILE) / 1024:.1f} KB)")
+    print(f"Saved {len(meta_borders)} geometry files in {OUT_BORDERS_DIR}/")
 
     # Build world reveal GeoJSON (using merged country_features so Somalia includes Somaliland)
     print("Building lightweight world reveal GeoJSON...")

@@ -113,11 +113,19 @@ export function saveDailyState(state: DailyGameState): void {
 }
 
 export function hasSeenTutorial(): boolean {
-  return localStorage.getItem(HAS_SEEN_TUTORIAL_KEY) === 'true';
+  try {
+    return localStorage.getItem(HAS_SEEN_TUTORIAL_KEY) === 'true';
+  } catch {
+    return true;
+  }
 }
 
 export function setSeenTutorial(seen: boolean): void {
-  localStorage.setItem(HAS_SEEN_TUTORIAL_KEY, seen ? 'true' : 'false');
+  try {
+    localStorage.setItem(HAS_SEEN_TUTORIAL_KEY, seen ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors (e.g. private browsing restrictions)
+  }
 }
 
 /**
@@ -128,23 +136,21 @@ export function generateShareText(
   guesses: GuessResult[],
   isWon: boolean
 ): string {
-  const resultHeader = isWon ? `${guesses.length}/6` : 'X/6';
-  const lines: string[] = [`FRONT / IER #${dayNumber} ${resultHeader}`];
+  const score = isWon ? `${guesses.length}/6` : 'X/6';
+  const lines: string[] = [`Frontier #${dayNumber} · ${score}`];
 
   for (const g of guesses) {
     if (g.isCorrect) {
-      lines.push('🟩🟩 🎯 SOLVED');
+      lines.push('🟩🟩');
     } else if (g.halfMatch !== 'none') {
       const arrow = getCompassEmoji(g.bearingDeg);
-      lines.push(`🟩⬛ ${arrow} ${g.distanceKm.toLocaleString()}km`);
+      lines.push(`🟩⬛ ${arrow} ${g.distanceKm.toLocaleString()} km`);
     } else {
       const arrow = getCompassEmoji(g.bearingDeg);
-      lines.push(`⬛⬛ ${arrow} ${g.distanceKm.toLocaleString()}km`);
+      lines.push(`⬛⬛ ${arrow} ${g.distanceKm.toLocaleString()} km`);
     }
   }
 
-  lines.push('');
-  lines.push('Exhibition & boundary analysis at frontier.game');
   return lines.join('\n');
 }
 

@@ -12,17 +12,22 @@ export interface BorderEndpoint {
   nearCountry?: string;
 }
 
+export interface BorderGeometryData {
+  geometry: GeoJSON.LineString | GeoJSON.MultiLineString;
+  endpoints: BorderEndpoint[];
+  contextStubs: Array<Array<[number, number]>>;
+}
+
 export interface BorderItem {
   id: string;
+  key: string;
   countryA: CountryInfo;
   countryB: CountryInfo;
   lengthKm: number;
   midpoint: [number, number];
-  geometry: GeoJSON.LineString | GeoJSON.MultiLineString;
-  endpoints: BorderEndpoint[];
   sideAAnchor: [number, number];
   sideBAnchor: [number, number];
-  contextStubs: Array<Array<[number, number]>>;
+  stubCount: number;
 }
 
 export interface GuessResult {

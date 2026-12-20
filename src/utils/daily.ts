@@ -89,11 +89,7 @@ export function getRandomPracticeBorder(excludeId?: string): BorderItem {
   return pool[randomIndex];
 }
 
-export function getTimeUntilMidnight(now: Date = new Date()): {
-  hours: number;
-  minutes: number;
-  seconds: number;
-} {
+export function getMsUntilMidnight(now: Date = new Date()): number {
   const { year, month, day, hour, minute, second } = getEasternParts(now);
   const nyNowAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
   const offsetNowMs = nyNowAsUtc - now.getTime();
@@ -113,7 +109,15 @@ export function getTimeUntilMidnight(now: Date = new Date()): {
   const offsetAtTargetMs = targetAsUtc - targetUtcMs;
   targetUtcMs = tomorrowMidnightAsUtc - offsetAtTargetMs;
 
-  const diffMs = Math.max(0, targetUtcMs - now.getTime());
+  return Math.max(0, targetUtcMs - now.getTime());
+}
+
+export function getTimeUntilMidnight(now: Date = new Date()): {
+  hours: number;
+  minutes: number;
+  seconds: number;
+} {
+  const diffMs = getMsUntilMidnight(now);
   const totalSeconds = Math.ceil(diffMs / 1000);
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);

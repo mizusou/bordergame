@@ -14,116 +14,99 @@ export const GuessHistory: React.FC<GuessHistoryProps> = ({
   const slots = Array.from({ length: maxGuesses }, (_, i) => guesses[i] || null);
 
   return (
-    <div className="w-full flex flex-col gap-2 font-mono text-xs sm:text-sm">
-      {/* Section Header (Matching reference sheet) */}
-      <div className="flex items-center justify-between border-b-2 border-black dark:border-zinc-400 pb-1 font-bold uppercase tracking-wider text-[11px] sm:text-xs text-black dark:text-zinc-300">
-        <span>PREVIOUS RECORDINGS</span>
-        <span className="text-zinc-500">
-          {guesses.length} / {maxGuesses} SLOTS
-        </span>
-      </div>
-
-      <div className="flex flex-col gap-1.5 pt-1">
-        {slots.map((guess, index) => {
-          if (!guess) {
-            return (
-              <div
-                key={`empty-${index}`}
-                className="px-3 sm:px-4 py-2 sm:py-2.5 border-2 border-zinc-200 dark:border-zinc-800 bg-white/50 dark:bg-zinc-900/40 flex items-center justify-between text-zinc-400 dark:text-zinc-600 select-none sharp-box"
-              >
-                <div className="flex items-center gap-3 flex-1 mr-4">
-                  <span className="font-bold shrink-0">0{index + 1} /</span>
-                  <div className="flex-1 border-b border-dashed border-zinc-300 dark:border-zinc-700"></div>
-                </div>
-                <span className="text-[10px] sm:text-xs uppercase font-bold shrink-0">[ PENDING ]</span>
-              </div>
-            );
-          }
-
-          const {
-            country1,
-            country2,
-            isCorrect,
-            halfMatchCountry,
-            distanceKm,
-            bearingDeg,
-            compassDirection,
-          } = guess;
-
-          const isC1Half =
-            Boolean(halfMatchCountry && country1.toLowerCase() === halfMatchCountry.toLowerCase());
-          const isC2Half =
-            Boolean(halfMatchCountry && country2.toLowerCase() === halfMatchCountry.toLowerCase());
-
+    <div className="w-full flex flex-col gap-1.5">
+      {slots.map((guess, index) => {
+        if (!guess) {
           return (
             <div
-              key={`guess-${index}`}
-              className={`px-3 sm:px-4 py-2 sm:py-2.5 border-2 flex items-center justify-between gap-3 transition-all sharp-box animate-fade-in ${
-                isCorrect
-                  ? 'border-emerald-600 bg-emerald-600 text-white font-bold'
-                  : 'border-black dark:border-zinc-400 bg-white dark:bg-zinc-900 text-black dark:text-zinc-100'
-              }`}
+              key={`empty-${index}`}
+              className="h-11 px-3 rounded-md border border-[var(--border)]/70 flex items-center text-xs font-mono text-[var(--muted)]/50 select-none"
             >
-              {/* Left: Slot number & Country Names */}
-              <div className="flex items-center gap-2.5 overflow-hidden text-ellipsis whitespace-nowrap min-w-0">
-                <span className={`font-bold shrink-0 ${isCorrect ? 'text-white' : 'text-[#d92626] dark:text-[#f87171]'}`}>
-                  0{index + 1} /
-                </span>
-
-                <div className="flex items-center gap-2 uppercase font-bold text-xs sm:text-sm truncate">
-                  <span
-                    className={
-                      !isCorrect && isC1Half
-                        ? 'text-emerald-600 dark:text-emerald-400 underline decoration-2'
-                        : ''
-                    }
-                  >
-                    {country1}
-                  </span>
-                  <span className="opacity-50">+</span>
-                  <span
-                    className={
-                      !isCorrect && isC2Half
-                        ? 'text-emerald-600 dark:text-emerald-400 underline decoration-2'
-                        : ''
-                    }
-                  >
-                    {country2}
-                  </span>
-                </div>
-              </div>
-
-              {/* Right: Distance & Direction in brackets matching reference */}
-              <div className="flex items-center gap-3 shrink-0 font-mono text-xs sm:text-sm">
-                {isCorrect ? (
-                  <div className="flex items-center gap-1.5 uppercase font-bold text-white">
-                    <Check className="w-4 h-4 stroke-[3]" />
-                    <span>[ SOLVED ]</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-bold">
-                      {distanceKm.toLocaleString()} km
-                    </span>
-                    <div
-                      className="flex items-center gap-1 font-bold text-[#d92626] dark:text-[#f87171]"
-                      title={`Bearing: ${bearingDeg}° (${compassDirection})`}
-                    >
-                      <ArrowUp
-                        className="w-3.5 h-3.5 stroke-[2.5]"
-                        style={{
-                          transform: `rotate(${bearingDeg}deg)`,
-                        }}
-                      />
-                      <span>[ {compassDirection} ]</span>
-                    </div>
-                  </div>
-                )}
-              </div>
+              {index + 1}
             </div>
           );
-        })}
-      </div>
+        }
+
+        const {
+          country1,
+          country2,
+          isCorrect,
+          halfMatchCountry,
+          distanceKm,
+          bearingDeg,
+          compassDirection,
+        } = guess;
+
+        const isC1Half = Boolean(
+          halfMatchCountry && country1.toLowerCase() === halfMatchCountry.toLowerCase()
+        );
+        const isC2Half = Boolean(
+          halfMatchCountry && country2.toLowerCase() === halfMatchCountry.toLowerCase()
+        );
+
+        return (
+          <div
+            key={`guess-${index}`}
+            className={`min-h-11 px-3 py-2 rounded-md border flex items-center justify-between gap-3 animate-fade-in ${
+              isCorrect
+                ? 'border-emerald-700 bg-emerald-700 text-white'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`font-mono text-xs shrink-0 ${
+                  isCorrect ? 'text-white/75' : 'text-[var(--muted)]'
+                }`}
+              >
+                {index + 1}
+              </span>
+              <div className="text-sm font-medium truncate">
+                <span
+                  className={
+                    !isCorrect && isC1Half
+                      ? 'text-emerald-700 dark:text-emerald-400 underline underline-offset-2 decoration-1'
+                      : ''
+                  }
+                >
+                  {country1}
+                </span>
+                <span className={isCorrect ? 'text-white/60 mx-1.5' : 'text-[var(--muted)] mx-1.5'}>
+                  —
+                </span>
+                <span
+                  className={
+                    !isCorrect && isC2Half
+                      ? 'text-emerald-700 dark:text-emerald-400 underline underline-offset-2 decoration-1'
+                      : ''
+                  }
+                >
+                  {country2}
+                </span>
+              </div>
+            </div>
+
+            {isCorrect ? (
+              <Check className="w-4 h-4 shrink-0" strokeWidth={2.5} aria-label="Correct" />
+            ) : (
+              <div className="flex items-center gap-2 shrink-0 font-mono text-xs">
+                <span className="text-[var(--ink)]">{distanceKm.toLocaleString()} km</span>
+                <span
+                  className="inline-flex items-center gap-0.5 text-[var(--accent)] min-w-[2.75rem] justify-end"
+                  title={`${bearingDeg}° ${compassDirection}`}
+                >
+                  <ArrowUp
+                    className="w-3 h-3 shrink-0"
+                    strokeWidth={2.5}
+                    style={{ transform: `rotate(${bearingDeg}deg)` }}
+                  />
+                  <span>{compassDirection}</span>
+                </span>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 };

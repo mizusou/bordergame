@@ -1,18 +1,18 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import confetti from 'canvas-confetti';
-import { BorderItem, GuessResult, GameStatus, DailyGameState } from './types/game.ts';
+import { BorderItem, GuessResult, GameStatus, DailyGameState, GameStats } from './types/game.ts';
 import {
   getDailyBorder,
   getRandomPracticeBorder,
   getTodayDateString,
-  getDayNumber,
+  getMsUntilMidnight,
 } from './utils/daily.ts';
 import {
   calculateDistanceKm,
   calculateBearingDeg,
   bearingToCardinal,
 } from './utils/geo.ts';
-import { getGuessedPairMidpoint } from './utils/neighbors.ts';
+import { getGuessedPairMidpoint, loadBorderGeometry } from './utils/neighbors.ts';
 import {
   loadDailyState,
   saveDailyState,
@@ -31,27 +31,31 @@ import { ResultsPanel } from './components/ResultsPanel.tsx';
 import { StatsModal } from './components/StatsModal.tsx';
 import { HelpModal } from './components/HelpModal.tsx';
 
+function readInitialTheme(): 'light' | 'dark' {
+  try {
+    const saved = localStorage.getItem('frontier_theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'dark';
+}
+
 export default function App() {
   const [todayStr, setTodayStr] = useState<string>(() => getTodayDateString());
-  const initialDaily = useMemo(() => getDailyBorder(todayStr), [todayStr]);
+  const daily = useMemo(() => getDailyBorder(todayStr), [todayStr]);
 
-  // Theme: light | dark
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('frontier_theme');
-    return saved === 'light' || saved === 'dark' ? saved : 'dark';
-  });
+  const [theme, setTheme] = useState<'light' | 'dark'>(readInitialTheme);
 
   useEffect(() => {
-    localStorage.setItem('frontier_theme', theme);
-    const isDark = theme === 'dark';
-    const bg = isDark ? '#0d0e11' : '#edece6';
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
+    try {
+      localStorage.setItem('frontier_theme', theme);
+    } catch {
+      // Ignore storage errors
     }
-    document.documentElement.style.backgroundColor = bg;
-    document.body.style.backgroundColor = bg;
+    const isDark = theme === 'dark';
+    const bg = isDark ? '#0e0f11' : '#f6f5f2';
+    document.documentElement.classList.toggle('dark', isDark);
 
     let metaTheme = document.querySelector('meta[name="theme-color"]');
     if (!metaTheme) {
@@ -62,52 +66,45 @@ export default function App() {
     metaTheme.setAttribute('content', bg);
   }, [theme]);
 
-  const handleToggleTheme = () => {
+  const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
+  }, []);
 
-  // Mode: daily or practice
   const [mode, setMode] = useState<'daily' | 'practice'>('daily');
 
-  // Daily Game State
   const [dailyState, setDailyState] = useState<DailyGameState>(() => {
     const saved = loadDailyState(todayStr);
-    if (saved && saved.borderId === initialDaily.border.id) {
-      return {
-        ...saved,
-        dayNumber: initialDaily.dayNumber,
-      };
+    if (saved && saved.borderId === daily.border.id) {
+      return { ...saved, dayNumber: daily.dayNumber };
     }
     return {
       dateStr: todayStr,
-      dayNumber: initialDaily.dayNumber,
-      borderId: initialDaily.border.id,
+      dayNumber: daily.dayNumber,
+      borderId: daily.border.id,
       guesses: [],
       status: 'playing',
       lockedCountry: null,
     };
   });
 
-  // Practice State
+  const [stats, setStats] = useState<GameStats>(() => loadGameStats());
+
   const [practiceBorder, setPracticeBorder] = useState<BorderItem>(() =>
-    getRandomPracticeBorder(initialDaily.border.id)
+    getRandomPracticeBorder(daily.border.id)
   );
   const [practiceGuesses, setPracticeGuesses] = useState<GuessResult[]>([]);
   const [practiceStatus, setPracticeStatus] = useState<GameStatus>('playing');
   const [practiceLockedCountry, setPracticeLockedCountry] = useState<string | null>(null);
 
-  // Active target border and game status
-  const currentBorder = mode === 'daily' ? initialDaily.border : practiceBorder;
+  const currentBorder = mode === 'daily' ? daily.border : practiceBorder;
   const currentGuesses = mode === 'daily' ? dailyState.guesses : practiceGuesses;
   const currentStatus = mode === 'daily' ? dailyState.status : practiceStatus;
   const currentLockedCountry =
     mode === 'daily' ? dailyState.lockedCountry : practiceLockedCountry;
 
-  // Modals
-  const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
-  const [isStatsOpen, setIsStatsOpen] = useState<boolean>(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [isStatsOpen, setIsStatsOpen] = useState(false);
 
-  // First visit check
   useEffect(() => {
     if (!hasSeenTutorial()) {
       setIsHelpOpen(true);
@@ -115,172 +112,165 @@ export default function App() {
     }
   }, []);
 
-  // Sync daily state to localStorage whenever it changes
   useEffect(() => {
     saveDailyState(dailyState);
   }, [dailyState]);
 
-  // Roll over automatically at midnight Eastern Time (America/New_York)
+  // Prefetch the initial practice border in the background for instant tab switching
   useEffect(() => {
-    const checkDateRollover = () => {
+    const id = window.setTimeout(() => {
+      loadBorderGeometry(practiceBorder.key).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, [practiceBorder.key]);
+
+  // Roll over automatically at midnight Eastern Time using a single scheduled timer
+  useEffect(() => {
+    const checkRollover = () => {
       const current = getTodayDateString();
-      if (current !== todayStr) {
-        setTodayStr(current);
-        const nextDaily = getDailyBorder(current);
-        const saved = loadDailyState(current);
-        if (saved && saved.borderId === nextDaily.border.id) {
-          setDailyState({
-            ...saved,
-            dayNumber: nextDaily.dayNumber,
-          });
-        } else {
-          setDailyState({
-            dateStr: current,
-            dayNumber: nextDaily.dayNumber,
-            borderId: nextDaily.border.id,
-            guesses: [],
-            status: 'playing',
-            lockedCountry: null,
-          });
-        }
+      if (current === todayStr) return false;
+      setTodayStr(current);
+      const nextDaily = getDailyBorder(current);
+      const saved = loadDailyState(current);
+      if (saved && saved.borderId === nextDaily.border.id) {
+        setDailyState({ ...saved, dayNumber: nextDaily.dayNumber });
+      } else {
+        setDailyState({
+          dateStr: current,
+          dayNumber: nextDaily.dayNumber,
+          borderId: nextDaily.border.id,
+          guesses: [],
+          status: 'playing',
+          lockedCountry: null,
+        });
       }
+      return true;
     };
 
-    const interval = setInterval(checkDateRollover, 1000);
-    window.addEventListener('focus', checkDateRollover);
-    document.addEventListener('visibilitychange', checkDateRollover);
+    const delayMs = getMsUntilMidnight() + 250;
+    const timeoutId = window.setTimeout(checkRollover, delayMs);
+
+    window.addEventListener('focus', checkRollover);
+    document.addEventListener('visibilitychange', checkRollover);
     return () => {
-      clearInterval(interval);
-      window.removeEventListener('focus', checkDateRollover);
-      document.removeEventListener('visibilitychange', checkDateRollover);
+      window.clearTimeout(timeoutId);
+      window.removeEventListener('focus', checkRollover);
+      document.removeEventListener('visibilitychange', checkRollover);
     };
   }, [todayStr]);
 
-  // Trigger celebration confetti
   const triggerWinConfetti = useCallback(() => {
     try {
-      const count = 180;
-      const defaults = { origin: { y: 0.7 } };
-
-      const fire = (particleRatio: number, opts: confetti.Options) => {
-        confetti({
-          ...defaults,
-          ...opts,
-          particleCount: Math.floor(count * particleRatio),
-        });
-      };
-
-      fire(0.25, { spread: 26, startVelocity: 55 });
-      fire(0.2, { spread: 60 });
-      fire(0.35, { spread: 100, decay: 0.91, scalar: 0.8 });
-      fire(0.1, { spread: 120, startVelocity: 25, decay: 0.92, scalar: 1.2 });
-      fire(0.1, { spread: 120, startVelocity: 45 });
-    } catch (e) {
-      console.warn('Confetti error', e);
+      confetti({
+        particleCount: 80,
+        spread: 68,
+        origin: { y: 0.65 },
+        colors: ['#15803d', '#22c55e', '#c92a2a', '#141414', '#e5e7eb'],
+        scalar: 0.85,
+      });
+    } catch {
+      // Ignore confetti errors
     }
   }, []);
 
-  // Count wrong guesses for progressive hints (0..4)
-  const wrongGuessesCount = useMemo(() => {
-    return currentGuesses.filter((g) => !g.isCorrect).length;
-  }, [currentGuesses]);
+  const wrongGuessesCount = useMemo(
+    () => currentGuesses.filter((g) => !g.isCorrect).length,
+    [currentGuesses]
+  );
 
-  // Handlers for guesses
-  const handleMakeGuess = (c1Input: string, c2Input: string) => {
-    if (currentStatus !== 'playing') return;
+  const handleMakeGuess = useCallback(
+    (c1Input: string, c2Input: string) => {
+      if (currentStatus !== 'playing') return;
 
-    const nameA = currentBorder.countryA.name;
-    const nameB = currentBorder.countryB.name;
+      const nameA = currentBorder.countryA.name;
+      const nameB = currentBorder.countryB.name;
+      const g1 = c1Input.trim();
+      const g2 = c2Input.trim();
+      const g1l = g1.toLowerCase();
+      const g2l = g2.toLowerCase();
+      const aL = nameA.toLowerCase();
+      const bL = nameB.toLowerCase();
 
-    const g1 = c1Input.trim();
-    const g2 = c2Input.trim();
+      const isExact = (g1l === aL && g2l === bL) || (g1l === bL && g2l === aL);
 
-    // Check exact match (ignoring order)
-    const isExact =
-      (g1.toLowerCase() === nameA.toLowerCase() && g2.toLowerCase() === nameB.toLowerCase()) ||
-      (g1.toLowerCase() === nameB.toLowerCase() && g2.toLowerCase() === nameA.toLowerCase());
+      let halfMatch: 'none' | 'A' | 'B' = 'none';
+      let halfMatchCountry: string | undefined;
 
-    // Check half-match
-    let halfMatch: 'none' | 'A' | 'B' = 'none';
-    let halfMatchCountry: string | undefined = undefined;
-
-    if (!isExact) {
-      if (g1.toLowerCase() === nameA.toLowerCase() || g2.toLowerCase() === nameA.toLowerCase()) {
-        halfMatch = 'A';
-        halfMatchCountry = nameA;
-      } else if (
-        g1.toLowerCase() === nameB.toLowerCase() ||
-        g2.toLowerCase() === nameB.toLowerCase()
-      ) {
-        halfMatch = 'B';
-        halfMatchCountry = nameB;
+      if (!isExact) {
+        if (g1l === aL || g2l === aL) {
+          halfMatch = 'A';
+          halfMatchCountry = nameA;
+        } else if (g1l === bL || g2l === bL) {
+          halfMatch = 'B';
+          halfMatchCountry = nameB;
+        }
       }
-    }
 
-    // Distance and bearing
-    const guessMidpoint = getGuessedPairMidpoint(g1, g2);
-    const distKm = calculateDistanceKm(guessMidpoint, currentBorder.midpoint);
-    const bearing = calculateBearingDeg(guessMidpoint, currentBorder.midpoint);
-    const direction = bearingToCardinal(bearing);
+      const guessMidpoint = getGuessedPairMidpoint(g1, g2);
+      const distanceKm = calculateDistanceKm(guessMidpoint, currentBorder.midpoint);
+      const bearingDeg = calculateBearingDeg(guessMidpoint, currentBorder.midpoint);
+      const compassDirection = bearingToCardinal(bearingDeg);
 
-    const newGuess: GuessResult = {
-      country1: g1,
-      country2: g2,
-      isCorrect: isExact,
-      halfMatch,
-      halfMatchCountry,
-      distanceKm: distKm,
-      bearingDeg: bearing,
-      compassDirection: direction,
-    };
+      const newGuess: GuessResult = {
+        country1: g1,
+        country2: g2,
+        isCorrect: isExact,
+        halfMatch,
+        halfMatchCountry,
+        distanceKm,
+        bearingDeg,
+        compassDirection,
+      };
 
-    const nextGuesses = [...currentGuesses, newGuess];
-    const isWon = isExact;
-    const isLost = !isWon && nextGuesses.length >= 6;
-    const nextStatus: GameStatus = isWon ? 'won' : isLost ? 'lost' : 'playing';
+      const nextGuesses = [...currentGuesses, newGuess];
+      const isWon = isExact;
+      const isLost = !isWon && nextGuesses.length >= 6;
+      const nextStatus: GameStatus = isWon ? 'won' : isLost ? 'lost' : 'playing';
+      const nextLockedCountry = currentLockedCountry || halfMatchCountry || null;
 
-    const nextLockedCountry = currentLockedCountry || halfMatchCountry || null;
-
-    if (mode === 'daily') {
-      setDailyState((prev) => ({
-        ...prev,
-        guesses: nextGuesses,
-        status: nextStatus,
-        lockedCountry: nextLockedCountry,
-      }));
-      if (isWon || isLost) {
-        recordGameResult(isWon, nextGuesses.length, dailyState.dateStr);
+      if (mode === 'daily') {
+        setDailyState((prev) => ({
+          ...prev,
+          guesses: nextGuesses,
+          status: nextStatus,
+          lockedCountry: nextLockedCountry,
+        }));
+        if (isWon || isLost) {
+          setStats(recordGameResult(isWon, nextGuesses.length, dailyState.dateStr));
+        }
+      } else {
+        setPracticeGuesses(nextGuesses);
+        setPracticeStatus(nextStatus);
+        setPracticeLockedCountry(nextLockedCountry);
       }
-    } else {
-      setPracticeGuesses(nextGuesses);
-      setPracticeStatus(nextStatus);
-      setPracticeLockedCountry(nextLockedCountry);
-    }
 
-    if (isWon) {
-      triggerWinConfetti();
-    }
-  };
+      if (isWon) {
+        triggerWinConfetti();
+      }
+    },
+    [
+      currentStatus,
+      currentBorder,
+      currentGuesses,
+      currentLockedCountry,
+      mode,
+      dailyState.dateStr,
+      triggerWinConfetti,
+    ]
+  );
 
-  const handleToggleMode = () => {
-    if (mode === 'daily') {
-      setMode('practice');
-    } else {
-      setMode('daily');
-    }
-  };
-
-  const handleStartPractice = () => {
+  const handleStartPractice = useCallback(() => {
     setMode('practice');
-    setPracticeBorder(getRandomPracticeBorder(practiceBorder.id));
+    setPracticeBorder((prev) => getRandomPracticeBorder(prev.id));
     setPracticeGuesses([]);
     setPracticeStatus('playing');
     setPracticeLockedCountry(null);
-  };
+  }, []);
 
-  const alreadyGuessedPairs: Array<[string, string]> = useMemo(() => {
-    return currentGuesses.map((g) => [g.country1, g.country2]);
-  }, [currentGuesses]);
+  const alreadyGuessedPairs: Array<[string, string]> = useMemo(
+    () => currentGuesses.map((g) => [g.country1, g.country2]),
+    [currentGuesses]
+  );
 
   const guessedCountriesList = useMemo(() => {
     const list: string[] = [];
@@ -292,46 +282,29 @@ export default function App() {
       }
     }
     return Array.from(new Set(list));
-  }, [currentGuesses, currentBorder]);
+  }, [currentGuesses, currentBorder.countryA.name, currentBorder.countryB.name]);
+
+  const handleOpenStats = useCallback(() => {
+    setStats(loadGameStats());
+    setIsStatsOpen(true);
+  }, []);
 
   return (
-    <div className="min-h-screen min-h-[100dvh] bg-[#edece6] dark:bg-[#0d0e11] text-black dark:text-zinc-100 p-2 sm:p-4 md:p-6 lg:p-8 pb-8 sm:pb-8 flex flex-col items-center justify-start sm:justify-center transition-colors duration-200 overflow-x-hidden">
-      {/* Exhibition Outer Sheet */}
-      <div className="w-full max-w-[1600px] 2xl:max-w-[1780px] min-h-[calc(100vh-1rem)] sm:min-h-[calc(100vh-2.5rem)] lg:min-h-[calc(100vh-4rem)] border-2 sm:border-4 border-black dark:border-zinc-300 bg-[#f4f3ee] dark:bg-[#121318] p-2.5 sm:p-6 lg:p-8 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] dark:sm:shadow-[8px_8px_0px_0px_rgba(255,255,255,0.15)] flex flex-col justify-between gap-3 sm:gap-6 sharp-box">
-        {/* Exhibition Header */}
+    <div className="min-h-dvh bg-[var(--bg)] text-[var(--ink)] transition-colors duration-150">
+      <div className="mx-auto w-full max-w-[1280px] min-h-dvh px-4 sm:px-6 lg:px-8 pb-6 sm:pb-8 flex flex-col gap-5">
         <Header
-          isDaily={mode === 'daily'}
-          dayNumber={getDayNumber(todayStr)}
-          lengthKm={currentBorder.lengthKm}
-          isUnlockedLength={wrongGuessesCount >= 1}
-          gameStatus={currentStatus}
+          mode={mode}
+          dayNumber={daily.dayNumber}
           theme={theme}
           onToggleTheme={handleToggleTheme}
-          onToggleMode={handleToggleMode}
+          onSetMode={setMode}
           onOpenHelp={() => setIsHelpOpen(true)}
-          onOpenStats={() => setIsStatsOpen(true)}
+          onOpenStats={handleOpenStats}
         />
 
-        {/* Practice Mode Strip */}
-        {mode === 'practice' && (
-          <div className="border-2 border-black dark:border-zinc-400 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-mono flex items-center justify-between font-bold uppercase sharp-box">
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 bg-[#d92626] dark:bg-[#f87171] inline-block animate-pulse"></span>
-              <span>PRACTICE SESSION ACTIVE</span>
-            </span>
-            <button
-              onClick={handleStartPractice}
-              className="text-[#d92626] dark:text-[#f87171] hover:underline cursor-pointer"
-            >
-              [ NEXT BOUNDARY → ]
-            </button>
-          </div>
-        )}
-
-        {/* Exhibition Two-Column Work Grid (FIGURE A.1 on left, HYPOTHESIS SUBMISSION on right) */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-8 items-stretch my-1 sm:my-2">
-          {/* Left Column: [ FIGURE A.1 ] Map & Segmented Legend */}
-          <div className="w-full lg:col-span-7 flex flex-col h-full">
+        <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 items-start lg:items-stretch">
+          {/* Map */}
+          <div className="lg:col-span-7 flex flex-col lg:min-h-[540px] lg:max-h-[calc(100dvh-112px)]">
             <MapCanvas
               theme={theme}
               mode={mode}
@@ -341,94 +314,45 @@ export default function App() {
               guessedCountries={guessedCountriesList}
               isGameOver={currentStatus !== 'playing'}
               isWon={currentStatus === 'won'}
+              onNextPractice={handleStartPractice}
             />
           </div>
 
-          {/* Right Column: [ HYPOTHESIS SUBMISSION / EXHIBITION DEBRIEF ] & Recordings */}
-          <div className="w-full lg:col-span-5 flex flex-col justify-between h-full gap-4 font-mono">
-            <div className="flex flex-col gap-4">
-              {/* Header Strip */}
-              <div className="flex items-center justify-between border-b-2 border-black dark:border-zinc-400 pb-2 text-xs sm:text-sm font-bold uppercase">
-                <span className="tracking-wider">
-                  {currentStatus === 'playing'
-                    ? '[ HYPOTHESIS SUBMISSION ]'
-                    : '[ EXHIBITION DEBRIEF // OFFICIAL RECORD ]'}
-                </span>
-                <span
-                  className={
-                    currentStatus === 'won'
-                      ? 'text-emerald-600 dark:text-emerald-400 font-bold'
-                      : currentStatus === 'lost'
-                      ? 'text-[#d92626] dark:text-[#f87171] font-bold'
-                      : 'text-[#d92626] dark:text-[#f87171]'
-                  }
-                >
-                  {currentStatus === 'playing'
-                    ? `${currentGuesses.length} / 6 ATTEMPTS`
-                    : currentStatus === 'won'
-                    ? `[ SOLVED • ${currentGuesses.length}/6 ]`
-                    : '[ UNRESOLVED • 6/6 ]'}
-                </span>
-              </div>
-
-              {/* Active State: GuessInput during play, or In-Layout ResultsPanel when finished */}
-              {currentStatus === 'playing' ? (
-                <GuessInput
-                  key={`${mode}-${currentBorder.id}`}
-                  lockedCountry={currentLockedCountry}
-                  onMakeGuess={handleMakeGuess}
-                  disabled={false}
-                  alreadyGuessedPairs={alreadyGuessedPairs}
-                />
-              ) : (
-                <ResultsPanel
-                  border={currentBorder}
-                  guesses={currentGuesses}
-                  isWon={currentStatus === 'won'}
-                  isDaily={mode === 'daily'}
-                  dayNumber={getDayNumber(todayStr)}
-                  onStartPractice={handleStartPractice}
-                />
-              )}
-
-              {/* Previous Recordings */}
-              <GuessHistory guesses={currentGuesses} maxGuesses={6} />
-            </div>
-
-            {/* Progressive Notes / Hints */}
-            <div className="mt-auto pt-2">
-              <HintBar
-                border={currentBorder}
-                wrongGuessesCount={wrongGuessesCount}
-                isGameOver={currentStatus !== 'playing'}
+          {/* Controls, history, hints */}
+          <div className="lg:col-span-5 flex flex-col gap-5">
+            {currentStatus === 'playing' ? (
+              <GuessInput
+                key={`${mode}-${currentBorder.id}`}
+                lockedCountry={currentLockedCountry}
+                onMakeGuess={handleMakeGuess}
+                disabled={false}
+                alreadyGuessedPairs={alreadyGuessedPairs}
               />
-            </div>
-          </div>
-        </div>
+            ) : (
+              <ResultsPanel
+                border={currentBorder}
+                guesses={currentGuesses}
+                isWon={currentStatus === 'won'}
+                isDaily={mode === 'daily'}
+                dayNumber={daily.dayNumber}
+                stats={stats}
+                onStartPractice={handleStartPractice}
+              />
+            )}
 
-        {/* Bottom Exhibition Footer: NEUE TYPOGRAPHIE SYSTEM // 2026 EDITION */}
-        <footer className="border-t-2 border-black dark:border-zinc-400 pt-3 text-xs font-mono flex items-center justify-between text-zinc-600 dark:text-zinc-400 uppercase font-bold mt-auto">
-          <span>NEUE TYPOGRAPHIE SYSTEM</span>
-          <span>CARTOGRAPHIC DIVISION // 2026 EDITION</span>
-        </footer>
+            <GuessHistory guesses={currentGuesses} maxGuesses={6} />
+
+            <HintBar
+              border={currentBorder}
+              wrongGuessesCount={wrongGuessesCount}
+              isGameOver={currentStatus !== 'playing'}
+            />
+          </div>
+        </main>
       </div>
 
-      {/* Modals */}
-      <StatsModal
-        isOpen={isStatsOpen}
-        onClose={() => setIsStatsOpen(false)}
-        stats={loadGameStats()}
-      />
-
-      <HelpModal
-        isOpen={isHelpOpen}
-        onClose={() => {
-          setIsHelpOpen(false);
-          setTimeout(() => {
-            window.dispatchEvent(new Event('resize'));
-          }, 60);
-        }}
-      />
+      <StatsModal isOpen={isStatsOpen} onClose={() => setIsStatsOpen(false)} stats={stats} />
+      <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
     </div>
   );
 }

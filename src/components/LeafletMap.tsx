@@ -1,12 +1,22 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { BorderItem } from '../types/game.ts';
-import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
+import { BorderGeometryData, BorderItem } from '../types/game.ts';
+import { Plus, Minus, RotateCcw } from 'lucide-react';
 import { getClosestPointOnGeometry } from '../utils/geo.ts';
-import { getLandNeighbors } from '../utils/neighbors.ts';
+import {
+  getCachedBorderGeometry,
+  getLandNeighbors,
+  loadBorderGeometry,
+} from '../utils/neighbors.ts';
 
-let cachedWorldReveal: GeoJSON.FeatureCollection | null = null;
+interface WorldRevealCache {
+  data: GeoJSON.FeatureCollection;
+  centroids: Map<string, [number, number]>;
+}
+
+let cachedWorldReveal: WorldRevealCache | null = null;
+let worldRevealPromise: Promise<WorldRevealCache> | null = null;
 
 function computeRingSignedAreaAndCentroid(
   ring: Array<[number, number]>
@@ -42,6 +52,130 @@ function computeRingSignedAreaAndCentroid(
   };
 }
 
+function buildCentroidMap(data: GeoJSON.FeatureCollection): Map<string, [number, number]> {
+  const centroids = new Map<string, [number, number]>();
+  for (const feat of data.features || []) {
+    const name = feat.properties?.name;
+    const geom = feat.geometry;
+    if (!name || !geom) continue;
+
+    let bestCentroid: [number, number] | null = null;
+    if (geom.type === 'Polygon') {
+      const outerRing = geom.coordinates[0] as Array<[number, number]>;
+      if (outerRing?.length > 0) {
+        bestCentroid = computeRingSignedAreaAndCentroid(outerRing).centroid;
+      }
+    } else if (geom.type === 'MultiPolygon') {
+      let maxArea = -1;
+      for (const poly of geom.coordinates as Array<Array<Array<[number, number]>>>) {
+        const outerRing = poly[0];
+        if (outerRing?.length > 0) {
+          const { absArea, centroid } = computeRingSignedAreaAndCentroid(outerRing);
+          if (absArea > maxArea) {
+            maxArea = absArea;
+            bestCentroid = centroid;
+          }
+        }
+      }
+    }
+
+    if (bestCentroid) {
+      centroids.set(name, bestCentroid);
+    }
+  }
+  return centroids;
+}
+
+function loadWorldReveal(): Promise<WorldRevealCache> {
+  if (cachedWorldReveal) return Promise.resolve(cachedWorldReveal);
+  if (!worldRevealPromise) {
+    worldRevealPromise = fetch('/world_reveal.json')
+      .then((res) => {
+        if (!res.ok) throw new Error('Failed to load world reveal data');
+        return res.json() as Promise<GeoJSON.FeatureCollection>;
+      })
+      .then((data) => {
+        const cache: WorldRevealCache = {
+          data,
+          centroids: buildCentroidMap(data),
+        };
+        cachedWorldReveal = cache;
+        return cache;
+      })
+      .catch((err) => {
+        worldRevealPromise = null;
+        throw err;
+      });
+  }
+  return worldRevealPromise;
+}
+
+function flattenAndStrideCoords(
+  geom: GeoJSON.LineString | GeoJSON.MultiLineString,
+  maxSamples = 250
+): Array<[number, number]> {
+  const raw: Array<[number, number]> = [];
+  if (geom.type === 'LineString') {
+    for (const c of geom.coordinates as Array<[number, number]>) raw.push(c);
+  } else {
+    for (const line of geom.coordinates as Array<Array<[number, number]>>) {
+      for (const c of line) raw.push(c);
+    }
+  }
+  if (raw.length <= maxSamples) return raw;
+  const step = Math.ceil(raw.length / maxSamples);
+  const sampled: Array<[number, number]> = [];
+  for (let i = 0; i < raw.length; i += step) sampled.push(raw[i]);
+  return sampled;
+}
+
+function computeGeometryBounds(geom: GeoJSON.LineString | GeoJSON.MultiLineString): L.LatLngBounds {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+
+  const visit = (coord: [number, number]) => {
+    const [lon, lat] = coord;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+  };
+
+  if (geom.type === 'LineString') {
+    for (const c of geom.coordinates as Array<[number, number]>) visit(c);
+  } else {
+    for (const line of geom.coordinates as Array<Array<[number, number]>>) {
+      for (const c of line) visit(c);
+    }
+  }
+
+  return L.latLngBounds([minLat, minLon], [maxLat, maxLon]);
+}
+
+function createBadgeElement(
+  text: string,
+  variant: 'solved' | 'missed' | 'neighbor',
+  isDark: boolean
+): HTMLElement {
+  const el = document.createElement('div');
+  el.textContent = text;
+  if (variant === 'neighbor') {
+    el.className = isDark
+      ? 'px-2 py-0.5 rounded bg-zinc-900/85 text-zinc-300 border border-zinc-700 text-[10px] font-medium tracking-wide w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none'
+      : 'px-2 py-0.5 rounded bg-white/90 text-zinc-600 border border-zinc-300 text-[10px] font-medium tracking-wide w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none';
+    return el;
+  }
+
+  const colorClass =
+    variant === 'missed'
+      ? 'bg-[#c92a2a] text-white border-[#a61e1e]'
+      : 'bg-emerald-700 text-white border-emerald-800';
+  el.className = `px-2.5 py-1 rounded ${colorClass} border text-[11px] font-semibold tracking-tight w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none shadow-sm`;
+  return el;
+}
+
 interface LeafletMapProps {
   theme: 'light' | 'dark';
   border: BorderItem;
@@ -63,90 +197,137 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const canvasRendererRef = useRef<L.Canvas | null>(null);
   const themeRef = useRef<'light' | 'dark'>(theme);
   themeRef.current = theme;
 
-  const fittedBorderIdRef = useRef<string | null>(null);
-  const fittedRevealBorderIdRef = useRef<string | null>(null);
+  const fittedRef = useRef(false);
+  const fittedRevealRef = useRef(false);
 
-  // Layers
+  // Separate layer groups so changing one aspect never rebuilds heavy layers
   const tileLayerRef = useRef<L.Layer | null>(null);
+  const tileKeyRef = useRef<string | null>(null);
   const gridLayerRef = useRef<L.GridLayer | null>(null);
-  const vectorLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const revealLayerRef = useRef<L.LayerGroup | null>(null);
+  const borderLayerRef = useRef<L.LayerGroup | null>(null);
+  const stubsLayerRef = useRef<L.LayerGroup | null>(null);
+  const labelsLayerRef = useRef<L.LayerGroup | null>(null);
 
-  // Style switcher for reveal mode: 'canvas' | 'satellite'
   const [mapStyle, setMapStyle] = useState<'canvas' | 'satellite'>('canvas');
-  const [worldRevealData, setWorldRevealData] = useState<GeoJSON.FeatureCollection | null>(
-    () => cachedWorldReveal
+  const [worldReveal, setWorldReveal] = useState<WorldRevealCache | null>(() => cachedWorldReveal);
+  const [geomData, setGeomData] = useState<BorderGeometryData | null>(() =>
+    getCachedBorderGeometry(border.key)
+  );
+  const [geomError, setGeomError] = useState(false);
+
+  // Load this border's geometry on demand
+  useEffect(() => {
+    const cached = getCachedBorderGeometry(border.key);
+    if (cached) {
+      setGeomData(cached);
+      setGeomError(false);
+      return;
+    }
+    let cancelled = false;
+    setGeomError(false);
+    loadBorderGeometry(border.key)
+      .then((data) => {
+        if (!cancelled) setGeomData(data);
+      })
+      .catch(() => {
+        if (!cancelled) setGeomError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [border.key]);
+
+  // Precompute geometry metrics once per border geometry load
+  const borderBounds = useMemo(
+    () => (geomData ? computeGeometryBounds(geomData.geometry) : null),
+    [geomData]
+  );
+  const sampledCoords = useMemo(
+    () => (geomData ? flattenAndStrideCoords(geomData.geometry) : []),
+    [geomData]
+  );
+  const sideADefaultPt = useMemo(
+    () =>
+      geomData && border.sideAAnchor
+        ? getClosestPointOnGeometry(geomData.geometry, border.sideAAnchor)
+        : null,
+    [geomData, border.sideAAnchor]
+  );
+  const sideBDefaultPt = useMemo(
+    () =>
+      geomData && border.sideBAnchor
+        ? getClosestPointOnGeometry(geomData.geometry, border.sideBAnchor)
+        : null,
+    [geomData, border.sideBAnchor]
   );
 
-  // Lazy-load world reveal polygons only when game ends
+  // Keep latest bounds in a ref so ResizeObserver fits as soon as geometry arrives
+  const borderBoundsRef = useRef<L.LatLngBounds | null>(null);
+  borderBoundsRef.current = borderBounds;
+
+  // Lazy-load world reveal polygons only when the round ends
   useEffect(() => {
     if (!isGameOver || cachedWorldReveal) return;
     let cancelled = false;
-    import('../data/world_reveal.json').then((mod) => {
-      const data = (mod.default || mod) as GeoJSON.FeatureCollection;
-      cachedWorldReveal = data;
-      if (!cancelled) {
-        setWorldRevealData(data);
-      }
+    loadWorldReveal().then((cache) => {
+      if (!cancelled) setWorldReveal(cache);
     });
     return () => {
       cancelled = true;
     };
   }, [isGameOver]);
 
-  // Initialize Map (runs once per mounted LeafletMap; border.id is keyed by MapCanvas)
+  // Initialize Leaflet map once per mounted component (parent keys on mode + border.id)
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
-
-    // Calculate initial bounds from border geometry
-    const tempLayer = L.geoJSON(border.geometry as any);
-    const initialBounds = tempLayer.getBounds();
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
 
     const [lon, lat] = border.midpoint;
 
-    const map = L.map(containerRef.current, {
+    const map = L.map(el, {
       center: [lat, lon],
       zoom: 6,
       zoomControl: false,
       attributionControl: false,
       minZoom: 2,
       maxZoom: 18,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      preferCanvas: false,
     });
 
-    if (initialBounds.isValid() && map.getSize().x > 20) {
-      map.fitBounds(initialBounds, { padding: [50, 50], animate: false });
-      fittedBorderIdRef.current = border.id;
-    }
+    const revealPane = map.createPane('revealPane');
+    revealPane.style.zIndex = '350';
+    revealPane.style.pointerEvents = 'none';
+    canvasRendererRef.current = L.canvas({ pane: 'revealPane', padding: 0.5 });
 
-    // Invalidate size on container resize; only fit bounds if initial fit hasn't succeeded yet
-    const handleResizeOrInit = () => {
-      if (!map) return;
+    const getFitPadding = (): [number, number] => {
+      const w = map.getSize().x;
+      return w < 500 ? [40, 40] : [64, 64];
+    };
+
+    const fitInitial = () => {
       map.invalidateSize();
-      if (fittedBorderIdRef.current !== border.id && map.getSize().x > 20) {
-        const bounds = L.geoJSON(border.geometry as any).getBounds();
-        if (bounds.isValid()) {
-          map.fitBounds(bounds, { padding: [50, 50], animate: false });
-          fittedBorderIdRef.current = border.id;
-        }
+      const b = borderBoundsRef.current;
+      if (!fittedRef.current && b && b.isValid() && map.getSize().x > 20) {
+        map.fitBounds(b, { padding: getFitPadding(), animate: false });
+        fittedRef.current = true;
       }
     };
 
-    const t1 = setTimeout(handleResizeOrInit, 60);
-    const t2 = setTimeout(handleResizeOrInit, 250);
-    const t3 = setTimeout(handleResizeOrInit, 600);
+    fitInitial();
+    const rafId = requestAnimationFrame(fitInitial);
 
-    const resizeObserver = new ResizeObserver(() => {
-      handleResizeOrInit();
-    });
-    if (containerRef.current) {
-      resizeObserver.observe(containerRef.current);
-    }
+    const resizeObserver = new ResizeObserver(fitInitial);
+    resizeObserver.observe(el);
 
-    // Technical grid canvas layer matching Swiss Neue Typographie aesthetic
-    const TechnicalGridLayer = L.GridLayer.extend({
-      createTile: function () {
+    const SubtleGridLayer = L.GridLayer.extend({
+      createTile: () => {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const tile = document.createElement('canvas');
         tile.width = 256 * dpr;
@@ -157,555 +338,519 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         if (ctx) {
           ctx.scale(dpr, dpr);
           const isLight = themeRef.current === 'light';
-          ctx.fillStyle = isLight ? '#fcfbf7' : '#0c0d12';
+          ctx.fillStyle = isLight ? '#fbfaf7' : '#121418';
           ctx.fillRect(0, 0, 256, 256);
 
-          // Subtle hairline grid
-          ctx.strokeStyle = isLight ? '#e7e5dc' : '#1c1e26';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(0, 0, 256, 256);
-
-          // Center coordinate crosshair
-          ctx.strokeStyle = isLight ? '#c8c5b9' : '#313543';
+          // Single-edge hairline grid (avoids double 2px seams between adjacent tiles)
+          ctx.strokeStyle = isLight ? '#eceae2' : '#1b1e25';
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.moveTo(128, 122);
-          ctx.lineTo(128, 134);
-          ctx.moveTo(122, 128);
-          ctx.lineTo(134, 128);
+          ctx.moveTo(0.5, 0);
+          ctx.lineTo(0.5, 256);
+          ctx.moveTo(0, 0.5);
+          ctx.lineTo(256, 0.5);
+          ctx.stroke();
+
+          // Subtle faint sub-ticks at center
+          ctx.strokeStyle = isLight ? '#dcd9ce' : '#292d37';
+          ctx.beginPath();
+          ctx.moveTo(128.5, 123);
+          ctx.lineTo(128.5, 134);
+          ctx.moveTo(123, 128.5);
+          ctx.lineTo(134, 128.5);
           ctx.stroke();
         }
         return tile;
       },
     });
 
-    const grid = new TechnicalGridLayer();
+    const grid = new (SubtleGridLayer as unknown as new () => L.GridLayer)();
     grid.addTo(map);
     gridLayerRef.current = grid;
 
-    const vectorGroup = L.layerGroup().addTo(map);
-    vectorLayerGroupRef.current = vectorGroup;
+    revealLayerRef.current = L.layerGroup().addTo(map);
+    stubsLayerRef.current = L.layerGroup().addTo(map);
+    borderLayerRef.current = L.layerGroup().addTo(map);
+    labelsLayerRef.current = L.layerGroup().addTo(map);
 
     mapRef.current = map;
 
     return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
+      cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
-      fittedBorderIdRef.current = null;
-      fittedRevealBorderIdRef.current = null;
+      canvasRendererRef.current = null;
+      tileLayerRef.current = null;
+      tileKeyRef.current = null;
+      gridLayerRef.current = null;
+      revealLayerRef.current = null;
+      stubsLayerRef.current = null;
+      borderLayerRef.current = null;
+      labelsLayerRef.current = null;
+      fittedRef.current = false;
+      fittedRevealRef.current = false;
     };
-  }, []);
+  }, [border.midpoint]);
 
-  // Redraw grid tiles in-place when theme changes (preserving zoom/pan)
+  // Redraw grid tiles in-place when theme changes
   useEffect(() => {
-    if (gridLayerRef.current && mapRef.current?.hasLayer(gridLayerRef.current)) {
-      gridLayerRef.current.redraw();
+    const map = mapRef.current;
+    const grid = gridLayerRef.current;
+    if (map && grid && map.hasLayer(grid)) {
+      grid.redraw();
     }
   }, [theme]);
 
-  // Update Basemap Tiles based on Game Over, theme, & mapStyle
+  // Basemap tiles: only swap when game-over state, style, or canvas theme actually changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    if (isGameOver) {
-      if (gridLayerRef.current && map.hasLayer(gridLayerRef.current)) {
-        map.removeLayer(gridLayerRef.current);
-      }
-
+    if (!isGameOver) {
       if (tileLayerRef.current) {
         map.removeLayer(tileLayerRef.current);
         tileLayerRef.current = null;
+        tileKeyRef.current = null;
       }
-
-      if (mapStyle === 'satellite') {
-        const satLayer = L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 18 }
-        );
-        satLayer.addTo(map);
-        tileLayerRef.current = satLayer;
-      } else if (theme === 'light') {
-        const lightBase = L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16 }
-        );
-        // Reduced opacity to drastically suppress county sub-borders and small city labels
-        const lightLabels = L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16, opacity: 0.15 }
-        );
-        const group = L.layerGroup([lightBase, lightLabels]);
-        group.addTo(map);
-        tileLayerRef.current = group;
-      } else {
-        const darkBase = L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16 }
-        );
-        // Reduced opacity to drastically suppress county sub-borders and small city labels
-        const darkLabels = L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16, opacity: 0.15 }
-        );
-        const group = L.layerGroup([darkBase, darkLabels]);
-        group.addTo(map);
-        tileLayerRef.current = group;
-      }
-    } else {
-      // In active guessing mode: PURGE any real map tiles immediately
-      if (tileLayerRef.current) {
-        map.removeLayer(tileLayerRef.current);
-        tileLayerRef.current = null;
-      }
-      map.eachLayer((layer) => {
-        if (layer instanceof L.TileLayer) {
-          map.removeLayer(layer);
-        }
-      });
-
-      // Ensure grid is active during guessing
       if (gridLayerRef.current && !map.hasLayer(gridLayerRef.current)) {
         gridLayerRef.current.addTo(map);
       }
+      return;
     }
+
+    if (gridLayerRef.current && map.hasLayer(gridLayerRef.current)) {
+      map.removeLayer(gridLayerRef.current);
+    }
+
+    const desiredKey = mapStyle === 'satellite' ? 'satellite' : `canvas-${theme}`;
+    if (tileKeyRef.current === desiredKey) return;
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+
+    if (mapStyle === 'satellite') {
+      const satLayer = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 18 }
+      );
+      satLayer.addTo(map);
+      tileLayerRef.current = satLayer;
+    } else if (theme === 'light') {
+      const group = L.layerGroup([
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 16 }
+        ),
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 16, opacity: 0.16 }
+        ),
+      ]);
+      group.addTo(map);
+      tileLayerRef.current = group;
+    } else {
+      const group = L.layerGroup([
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 16 }
+        ),
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 16, opacity: 0.16 }
+        ),
+      ]);
+      group.addTo(map);
+      tileLayerRef.current = group;
+    }
+    tileKeyRef.current = desiredKey;
   }, [isGameOver, mapStyle, theme]);
 
-  // Update Border, Endpoints, Labels, and Stubs
+  // World reveal polygons (rendered on Canvas for smooth 60fps pan/zoom)
   useEffect(() => {
-    const map = mapRef.current;
-    const vectorGroup = vectorLayerGroupRef.current;
-    if (!map || !vectorGroup) return;
+    const group = revealLayerRef.current;
+    const renderer = canvasRendererRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (!isGameOver || !worldReveal || !renderer) return;
 
-    if (map.getSize().x <= 20) {
-      map.invalidateSize();
-      const bounds = L.geoJSON(border.geometry as any).getBounds();
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [35, 35], animate: false });
-      }
+    const isDark = theme === 'dark';
+    const countriesLayer = L.geoJSON(worldReveal.data as any, {
+      renderer,
+      interactive: false,
+      style: (feature) => {
+        const name = feature?.properties?.name;
+        const isTarget = name === border.countryA.name || name === border.countryB.name;
+        return {
+          color: isTarget
+            ? isDark
+              ? '#ffffff'
+              : '#141414'
+            : isDark
+            ? '#71717a'
+            : '#52525b',
+          weight: isTarget ? 2 : 1,
+          opacity: isTarget ? 0.95 : 0.45,
+          fillColor: isTarget ? (isWon ? '#16a34a' : '#dc2626') : 'transparent',
+          fillOpacity: isTarget ? 0.08 : 0,
+        };
+      },
+    } as L.GeoJSONOptions);
+    group.addLayer(countriesLayer);
+
+    const neighbors = new Set([
+      ...getLandNeighbors(border.countryA.name),
+      ...getLandNeighbors(border.countryB.name),
+    ]);
+    neighbors.delete(border.countryA.name);
+    neighbors.delete(border.countryB.name);
+
+    for (const neighborName of neighbors) {
+      const centroid = worldReveal.centroids.get(neighborName);
+      if (!centroid) continue;
+      const [centerLon, centerLat] = centroid;
+      const nIcon = L.divIcon({
+        className: 'custom-neighbor-label',
+        html: createBadgeElement(neighborName, 'neighbor', isDark),
+        iconSize: [0, 0],
+      });
+      group.addLayer(L.marker([centerLat, centerLon], { icon: nIcon, interactive: false }));
     }
+  }, [isGameOver, isWon, theme, worldReveal, border.countryA.name, border.countryB.name]);
 
-    vectorGroup.clearLayers();
+  // Main border line + endpoint markers
+  useEffect(() => {
+    const group = borderLayerRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+    group.clearLayers();
+    if (!geomData || !borderBounds) return;
 
     const isLight = theme === 'light';
-    const isDark = !isLight;
     const lineColor = isGameOver
       ? isWon
         ? '#16a34a'
-        : '#d92626'
+        : '#c92a2a'
       : isLight
-      ? '#000000'
-      : '#ffffff';
+      ? '#141414'
+      : '#f4f4f5';
 
-    // 0. On Game Over: Draw Bright Sovereign Country Borders & Neighbor Context
-    if (isGameOver && worldRevealData) {
-      const countriesLayer = L.geoJSON(worldRevealData as any, {
-        style: (feature) => {
-          const name = feature?.properties?.name;
-          const isTargetA = name === border.countryA.name;
-          const isTargetB = name === border.countryB.name;
-          const isTarget = isTargetA || isTargetB;
-
-          return {
-            color: isTarget
-              ? (isDark ? '#ffffff' : '#000000')
-              : (isDark ? '#e4e4e7' : '#27272a'), // Bright silver-white in dark mode, solid black in light mode
-            weight: isTarget ? 2.5 : 1.75,
-            opacity: isTarget ? 1 : 0.85,
-            fillColor: isTarget
-              ? (isWon ? '#16a34a' : '#d92626')
-              : 'transparent',
-            fillOpacity: isTarget ? 0.08 : 0,
-          };
-        },
-      });
-      vectorGroup.addLayer(countriesLayer);
-
-      // Neighbor country labels for visible context
-      const neighborsA = getLandNeighbors(border.countryA.name);
-      const neighborsB = getLandNeighbors(border.countryB.name);
-      const surroundingSet = new Set([...neighborsA, ...neighborsB]);
-      surroundingSet.delete(border.countryA.name);
-      surroundingSet.delete(border.countryB.name);
-
-      const features = worldRevealData.features || [];
-      for (const neighborName of surroundingSet) {
-        const feat = features.find((f: any) => f.properties?.name === neighborName);
-        if (feat && feat.geometry) {
-          let bestCentroid: [number, number] | null = null;
-          if (feat.geometry.type === 'Polygon') {
-            const outerRing = feat.geometry.coordinates[0] as Array<[number, number]>;
-            if (outerRing?.length > 0) {
-              bestCentroid = computeRingSignedAreaAndCentroid(outerRing).centroid;
-            }
-          } else if (feat.geometry.type === 'MultiPolygon') {
-            let maxArea = -1;
-            for (const poly of feat.geometry.coordinates as Array<Array<Array<[number, number]>>>) {
-              const outerRing = poly[0];
-              if (outerRing?.length > 0) {
-                const { absArea, centroid } = computeRingSignedAreaAndCentroid(outerRing);
-                if (absArea > maxArea) {
-                  maxArea = absArea;
-                  bestCentroid = centroid;
-                }
-              }
-            }
-          }
-          if (bestCentroid) {
-            const [centerLon, centerLat] = bestCentroid;
-            const nIcon = L.divIcon({
-              className: 'custom-neighbor-label',
-              html: `<div class="px-2 py-0.5 bg-black/85 text-zinc-300 dark:bg-zinc-950/90 dark:text-zinc-200 font-mono font-bold text-[10px] uppercase border border-zinc-500/60 shadow-sm w-max transform -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none">${neighborName}</div>`,
-              iconSize: [0, 0],
-            });
-            const nMarker = L.marker([centerLat, centerLon], { icon: nIcon });
-            vectorGroup.addLayer(nMarker);
-          }
-        }
-      }
+    if (!isLight || isGameOver) {
+      group.addLayer(
+        L.geoJSON(geomData.geometry as any, {
+          interactive: false,
+          style: {
+            color: lineColor,
+            weight: 7,
+            opacity: isGameOver ? 0.25 : 0.14,
+            lineCap: 'round',
+            lineJoin: 'round',
+          },
+        })
+      );
     }
 
-    // 1. Outer Glow / Contrast Halo
-    if (!isLight || isGameOver) {
-      const glowLayer = L.geoJSON(border.geometry as any, {
+    group.addLayer(
+      L.geoJSON(geomData.geometry as any, {
+        interactive: false,
         style: {
           color: lineColor,
-          weight: 7,
-          opacity: isGameOver ? 0.35 : 0.2,
-          lineCap: 'square',
-          lineJoin: 'miter',
+          weight: 3,
+          opacity: 1,
+          lineCap: 'round',
+          lineJoin: 'round',
         },
-      });
-      vectorGroup.addLayer(glowLayer);
-    }
+      })
+    );
 
-    // 2. Inner Sharp Line (Stark black in light mode, stark white in dark mode)
-    const mainLine = L.geoJSON(border.geometry as any, {
-      style: {
-        color: lineColor,
-        weight: 4,
-        opacity: 1,
-        lineCap: 'square',
-        lineJoin: 'miter',
-      },
-    });
-    vectorGroup.addLayer(mainLine);
-
-    // 3. Square Endpoint Markers (Swiss / Neue Typographie aesthetic)
-    for (const ep of border.endpoints) {
+    for (const ep of geomData.endpoints) {
       const [lon, lat] = ep.coordinates;
-      if (ep.type === 'coast') {
-        const coastIcon = L.divIcon({
-          className: 'square-endpoint-marker',
-          html: `<div class="w-3 h-3 bg-[#d92626] border-2 border-black dark:border-white shadow-none transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"></div>`,
-          iconSize: [0, 0],
-        });
-        const marker = L.marker([lat, lon], { icon: coastIcon });
-        vectorGroup.addLayer(marker);
-      } else {
-        const triIcon = L.divIcon({
-          className: 'square-endpoint-marker',
-          html: `<div class="w-3 h-3 bg-black dark:bg-white border-2 border-black dark:border-zinc-300 shadow-none transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"></div>`,
-          iconSize: [0, 0],
-        });
-        const marker = L.marker([lat, lon], { icon: triIcon });
-        vectorGroup.addLayer(marker);
-      }
+      const dot = document.createElement('div');
+      dot.className =
+        ep.type === 'coast'
+          ? 'w-2.5 h-2.5 rounded-full bg-[#c92a2a] border-2 border-white dark:border-[#111317] -translate-x-1/2 -translate-y-1/2 pointer-events-none shadow-sm'
+          : 'w-2.5 h-2.5 rounded-full bg-[#141414] dark:bg-white border-2 border-white dark:border-[#111317] -translate-x-1/2 -translate-y-1/2 pointer-events-none shadow-sm';
+      const icon = L.divIcon({
+        className: 'endpoint-marker',
+        html: dot,
+        iconSize: [0, 0],
+      });
+      group.addLayer(L.marker([lat, lon], { icon, interactive: false }));
     }
 
-    // 4. Context Stubs (Hint 2 unlocked)
-    if (unlockedHints >= 2) {
-      for (const stub of border.contextStubs) {
-        const latLngs = stub.map((c) => [c[1], c[0]] as [number, number]);
-        const stubLine = L.polyline(latLngs, {
-          color: '#71717a',
-          weight: 2,
+    if (borderBounds.isValid() && map.getSize().x > 20) {
+      const pad: [number, number] = map.getSize().x < 500 ? [40, 40] : [64, 64];
+      if (isGameOver && !fittedRevealRef.current) {
+        fittedRevealRef.current = true;
+        fittedRef.current = true;
+        map.flyToBounds(borderBounds.pad(1.1), { duration: 1.1 });
+      } else if (!fittedRef.current) {
+        fittedRef.current = true;
+        map.fitBounds(borderBounds, { padding: pad, animate: false });
+      }
+    }
+  }, [geomData, borderBounds, isGameOver, isWon, theme]);
+
+  // Context stubs (Hint 2)
+  useEffect(() => {
+    const group = stubsLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (!geomData || unlockedHints < 2) return;
+
+    const color = '#71717a';
+    for (const stub of geomData.contextStubs) {
+      const latLngs = stub.map((c) => [c[1], c[0]] as [number, number]);
+      group.addLayer(
+        L.polyline(latLngs, {
+          color,
+          weight: 1.5,
           dashArray: '4, 5',
-          opacity: 0.85,
-        });
-        vectorGroup.addLayer(stubLine);
-      }
+          opacity: 0.7,
+          interactive: false,
+        })
+      );
     }
+  }, [geomData, unlockedHints, theme]);
 
-    // 5. Country Side Labels (Always show on game-over reveal so nations are prominently identifiable, or during active gameplay when half-matched)
-    const bounds = mainLine.getBounds();
-    let updateLabels: (() => void) | null = null;
+  // Dynamic country side labels (half-match or game-over) with rAF throttling
+  useEffect(() => {
+    const map = mapRef.current;
+    const group = labelsLayerRef.current;
+    if (!map || !group) return;
+    group.clearLayers();
 
     const showA =
       isGameOver ||
       lockedCountry === border.countryA.name ||
       guessedCountries.includes(border.countryA.name);
-
     const showB =
       isGameOver ||
       lockedCountry === border.countryB.name ||
       guessedCountries.includes(border.countryB.name);
 
-    if (showA || showB) {
+    if (!showA && !showB) return;
 
-      // Helper to dynamically calculate screen-space anchor position
-      // Guarantees labels never overlap the border when zooming out and stay on the correct side
-      const computeDynamicAnchor = (
-        sideAnchor: [number, number],
-        defaultBorderPt: [number, number]
-      ): { borderLatLng: [number, number]; labelLatLng: [number, number] } => {
-        const size = map.getSize();
-        const screenCenter = L.point(size.x / 2, size.y / 2);
+    const isDark = theme === 'dark';
+    const variant: 'solved' | 'missed' = isGameOver && !isWon ? 'missed' : 'solved';
+    const accentStroke = variant === 'missed' ? '#c92a2a' : '#15803d';
 
-        // Find visible vertex on border closest to screen center
-        let bestBorderPt: [number, number] = defaultBorderPt;
-        let minCenterDist = Infinity;
+    const createSide = (
+      name: string,
+      anchor: [number, number],
+      defaultBorderPt: [number, number]
+    ) => {
+      const leader = L.polyline([], {
+        color: accentStroke,
+        weight: 1.5,
+        dashArray: '3, 4',
+        opacity: 0.75,
+        interactive: false,
+      });
+      const dot = L.circleMarker([defaultBorderPt[1], defaultBorderPt[0]], {
+        radius: 3,
+        fillColor: accentStroke,
+        color: '#ffffff',
+        weight: 1.5,
+        fillOpacity: 1,
+        interactive: false,
+      });
+      const marker = L.marker([anchor[1], anchor[0]], {
+        icon: L.divIcon({
+          className: 'custom-map-label',
+          html: createBadgeElement(name, variant, isDark),
+          iconSize: [0, 0],
+        }),
+        interactive: false,
+      });
+      group.addLayer(leader);
+      group.addLayer(dot);
+      group.addLayer(marker);
+      return { leader, dot, marker, anchor, defaultBorderPt };
+    };
 
-        const checkPt = (coord: [number, number]) => {
-          const ptScreen = map.latLngToContainerPoint([coord[1], coord[0]]);
-          if (
-            ptScreen.x >= 30 &&
-            ptScreen.x <= size.x - 30 &&
-            ptScreen.y >= 30 &&
-            ptScreen.y <= size.y - 30
-          ) {
-            const d = ptScreen.distanceTo(screenCenter);
-            if (d < minCenterDist) {
-              minCenterDist = d;
-              bestBorderPt = coord;
-            }
-          }
-        };
+    const sides = [
+      showA && border.sideAAnchor && sideADefaultPt
+        ? createSide(border.countryA.name, border.sideAAnchor, sideADefaultPt)
+        : null,
+      showB && border.sideBAnchor && sideBDefaultPt
+        ? createSide(border.countryB.name, border.sideBAnchor, sideBDefaultPt)
+        : null,
+    ].filter((s): s is NonNullable<typeof s> => s !== null);
 
-        if (border.geometry.type === 'LineString') {
-          const coords = border.geometry.coordinates as Array<[number, number]>;
-          for (const c of coords) checkPt(c);
-        } else if (border.geometry.type === 'MultiLineString') {
-          const lines = border.geometry.coordinates as Array<Array<[number, number]>>;
-          for (const line of lines) {
-            for (const c of line) checkPt(c);
+    if (sides.length === 0) return;
+
+    const computePosition = (anchor: [number, number], defaultPt: [number, number]) => {
+      const size = map.getSize();
+      const center = L.point(size.x / 2, size.y / 2);
+
+      let bestPt = defaultPt;
+      let minCenterDist = Infinity;
+      for (const c of sampledCoords) {
+        const pt = map.latLngToContainerPoint([c[1], c[0]]);
+        if (pt.x >= 28 && pt.x <= size.x - 28 && pt.y >= 28 && pt.y <= size.y - 28) {
+          const d = pt.distanceTo(center);
+          if (d < minCenterDist) {
+            minCenterDist = d;
+            bestPt = c;
           }
         }
+      }
 
-        const borderScreen = map.latLngToContainerPoint([bestBorderPt[1], bestBorderPt[0]]);
-        const anchorScreen = map.latLngToContainerPoint([sideAnchor[1], sideAnchor[0]]);
+      const borderScreen = map.latLngToContainerPoint([bestPt[1], bestPt[0]]);
+      const anchorScreen = map.latLngToContainerPoint([anchor[1], anchor[0]]);
+      const dx = anchorScreen.x - borderScreen.x;
+      const dy = anchorScreen.y - borderScreen.y;
+      const len = Math.hypot(dx, dy);
 
-        const dx = anchorScreen.x - borderScreen.x;
-        const dy = anchorScreen.y - borderScreen.y;
-        const len = Math.hypot(dx, dy);
+      const ux = len > 0.001 ? dx / len : 1;
+      const uy = len > 0.001 ? dy / len : 0;
+      const minOffset = Math.hypot(ux * 42, uy * 14) + 26;
+      const targetOffset = Math.max(minOffset, Math.min(len, 115));
 
-        let ux = 1;
-        let uy = 0;
-        if (len > 0.001) {
-          ux = dx / len;
-          uy = dy / len;
-        }
+      const labelLatLng = map.containerPointToLatLng(
+        L.point(borderScreen.x + ux * targetOffset, borderScreen.y + uy * targetOffset)
+      );
 
-        // Elliptical clearance calculation for ~90px x 28px pill
-        const badgeRadius = Math.hypot(ux * 45, uy * 15);
-        const minClearancePx = 28; // guaranteed visual air gap
-        const minOffsetPx = badgeRadius + minClearancePx; // ~55px to 75px minimum screen distance
-
-        // Offset never drops below minOffsetPx, preventing collision at any zoom level
-        const targetOffsetPx = Math.max(minOffsetPx, Math.min(len, 120));
-
-        const labelScreenX = borderScreen.x + ux * targetOffsetPx;
-        const labelScreenY = borderScreen.y + uy * targetOffsetPx;
-
-        const labelLatLng = map.containerPointToLatLng(L.point(labelScreenX, labelScreenY));
-
-        return {
-          borderLatLng: [bestBorderPt[1], bestBorderPt[0]],
-          labelLatLng: [labelLatLng.lat, labelLatLng.lng],
-        };
+      return {
+        borderLatLng: [bestPt[1], bestPt[0]] as [number, number],
+        labelLatLng: [labelLatLng.lat, labelLatLng.lng] as [number, number],
       };
+    };
 
-      let elementsA: {
-        leader: L.Polyline;
-        dot: L.CircleMarker;
-        marker: L.Marker;
-        defaultBorderPt: [number, number];
-      } | null = null;
-
-      let elementsB: {
-        leader: L.Polyline;
-        dot: L.CircleMarker;
-        marker: L.Marker;
-        defaultBorderPt: [number, number];
-      } | null = null;
-
-      if (showA && border.sideAAnchor) {
-        const defaultBorderPt = getClosestPointOnGeometry(border.geometry, border.sideAAnchor);
-
-        const leaderA = L.polyline([], {
-          color: '#10b981',
-          weight: 1.5,
-          dashArray: '3, 4',
-          opacity: 0.85,
-        });
-        vectorGroup.addLayer(leaderA);
-
-        const anchorDotA = L.circleMarker([defaultBorderPt[1], defaultBorderPt[0]], {
-          radius: 3,
-          fillColor: '#10b981',
-          color: '#ffffff',
-          weight: 1.5,
-          fillOpacity: 1,
-        });
-        vectorGroup.addLayer(anchorDotA);
-
-        const badgeBgA = isGameOver && !isWon ? 'bg-[#d92626]' : 'bg-emerald-600';
-        const iconA = L.divIcon({
-          className: 'custom-map-label',
-          html: `<div class="inline-flex items-center gap-1.5 px-2.5 py-1 ${badgeBgA} text-white font-mono font-bold text-xs uppercase border-2 border-black dark:border-white shadow-none w-max transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"><span class="w-1.5 h-1.5 bg-white shrink-0"></span><span>${border.countryA.name}</span></div>`,
-          iconSize: [0, 0],
-        });
-        const markerA = L.marker([border.sideAAnchor[1], border.sideAAnchor[0]], { icon: iconA });
-        vectorGroup.addLayer(markerA);
-
-        elementsA = { leader: leaderA, dot: anchorDotA, marker: markerA, defaultBorderPt };
-      }
-
-      if (showB && border.sideBAnchor) {
-        const defaultBorderPt = getClosestPointOnGeometry(border.geometry, border.sideBAnchor);
-
-        const leaderB = L.polyline([], {
-          color: '#10b981',
-          weight: 1.5,
-          dashArray: '3, 4',
-          opacity: 0.85,
-        });
-        vectorGroup.addLayer(leaderB);
-
-        const anchorDotB = L.circleMarker([defaultBorderPt[1], defaultBorderPt[0]], {
-          radius: 3,
-          fillColor: '#10b981',
-          color: '#ffffff',
-          weight: 1.5,
-          fillOpacity: 1,
-        });
-        vectorGroup.addLayer(anchorDotB);
-
-        const badgeBgB = isGameOver && !isWon ? 'bg-[#d92626]' : 'bg-emerald-600';
-        const iconB = L.divIcon({
-          className: 'custom-map-label',
-          html: `<div class="inline-flex items-center gap-1.5 px-2.5 py-1 ${badgeBgB} text-white font-mono font-bold text-xs uppercase border-2 border-black dark:border-white shadow-none w-max transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"><span class="w-1.5 h-1.5 bg-white shrink-0"></span><span>${border.countryB.name}</span></div>`,
-          iconSize: [0, 0],
-        });
-        const markerB = L.marker([border.sideBAnchor[1], border.sideBAnchor[0]], { icon: iconB });
-        vectorGroup.addLayer(markerB);
-
-        elementsB = { leader: leaderB, dot: anchorDotB, marker: markerB, defaultBorderPt };
-      }
-
-      if (elementsA || elementsB) {
-        updateLabels = () => {
-          if (elementsA && border.sideAAnchor) {
-            const posA = computeDynamicAnchor(border.sideAAnchor, elementsA.defaultBorderPt);
-            elementsA.marker.setLatLng(posA.labelLatLng);
-            elementsA.leader.setLatLngs([posA.borderLatLng, posA.labelLatLng]);
-            elementsA.dot.setLatLng(posA.borderLatLng);
-          }
-          if (elementsB && border.sideBAnchor) {
-            const posB = computeDynamicAnchor(border.sideBAnchor, elementsB.defaultBorderPt);
-            elementsB.marker.setLatLng(posB.labelLatLng);
-            elementsB.leader.setLatLngs([posB.borderLatLng, posB.labelLatLng]);
-            elementsB.dot.setLatLng(posB.borderLatLng);
-          }
-        };
-
-        map.on('move zoom viewreset resize', updateLabels);
-        updateLabels();
-      }
-    }
-
-    // Fit view only on initial border load or on first transition to Game Over reveal
-    if (bounds.isValid() && map.getSize().x > 20) {
-      if (isGameOver) {
-        if (fittedRevealBorderIdRef.current !== border.id) {
-          fittedRevealBorderIdRef.current = border.id;
-          fittedBorderIdRef.current = border.id;
-          map.flyToBounds(bounds.pad(1.2), { duration: 1.4 });
-        }
-      } else if (fittedBorderIdRef.current !== border.id) {
-        fittedBorderIdRef.current = border.id;
-        map.fitBounds(bounds, { padding: [50, 50], animate: false });
-      }
-    }
-
-    return () => {
-      if (updateLabels) {
-        map.off('move zoom viewreset resize', updateLabels);
+    const updateAll = () => {
+      for (const s of sides) {
+        const pos = computePosition(s.anchor, s.defaultBorderPt);
+        s.marker.setLatLng(pos.labelLatLng);
+        s.leader.setLatLngs([pos.borderLatLng, pos.labelLatLng]);
+        s.dot.setLatLng(pos.borderLatLng);
       }
     };
-  }, [border, unlockedHints, lockedCountry, guessedCountries, isGameOver, isWon, theme, worldRevealData]);
 
-  // Controls
+    let raf = 0;
+    const scheduleUpdate = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        updateAll();
+      });
+    };
+
+    map.on('move zoom viewreset resize', scheduleUpdate);
+    updateAll();
+
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      map.off('move zoom viewreset resize', scheduleUpdate);
+    };
+  }, [
+    border.countryA.name,
+    border.countryB.name,
+    border.sideAAnchor,
+    border.sideBAnchor,
+    sideADefaultPt,
+    sideBDefaultPt,
+    sampledCoords,
+    lockedCountry,
+    guessedCountries,
+    isGameOver,
+    isWon,
+    theme,
+  ]);
+
   const handleZoomIn = () => mapRef.current?.zoomIn();
   const handleZoomOut = () => mapRef.current?.zoomOut();
   const handleReset = () => {
     const map = mapRef.current;
-    if (!map) return;
-    const tempLayer = L.geoJSON(border.geometry as any);
-    const bounds = tempLayer.getBounds();
-    if (bounds.isValid()) {
-      if (isGameOver) {
-        map.flyToBounds(bounds.pad(1.2), { duration: 0.6 });
-      } else {
-        map.fitBounds(bounds, { padding: [50, 50], animate: true });
-      }
+    if (!map || !borderBounds || !borderBounds.isValid()) return;
+    const pad: [number, number] = map.getSize().x < 500 ? [40, 40] : [64, 64];
+    if (isGameOver) {
+      map.flyToBounds(borderBounds.pad(1.1), { duration: 0.5 });
+    } else {
+      map.fitBounds(borderBounds, { padding: pad, animate: true });
     }
   };
 
   return (
     <div className="relative w-full h-full">
-      <div ref={containerRef} className="w-full h-full rounded-none overflow-hidden" />
+      <div ref={containerRef} className="w-full h-full" />
 
-      {/* Floating Basemap Toggle (When game is over) */}
+      {!geomData && (
+        <div className="absolute inset-0 z-[999] flex items-center justify-center pointer-events-none">
+          <span className="text-xs text-[var(--muted)]">
+            {geomError ? 'Could not load border geometry.' : 'Loading…'}
+          </span>
+        </div>
+      )}
+
+      {/* Minimal North indicator */}
+      <div
+        className="absolute top-3 left-3 z-[1000] pointer-events-none select-none flex flex-col items-center gap-0.5 text-[var(--muted)]"
+        aria-hidden="true"
+      >
+        <svg width="10" height="12" viewBox="0 0 10 12" fill="none" className="opacity-75">
+          <path d="M5 1L8.5 7.5H1.5L5 1Z" fill="currentColor" />
+          <line x1="5" y1="7.5" x2="5" y2="11.5" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+        <span className="text-[10px] font-mono font-medium leading-none opacity-80">N</span>
+      </div>
+
+      {/* Map / Satellite toggle (revealed after round ends) */}
       {isGameOver && (
-        <div className="absolute top-3 right-3 z-[1000] flex items-center border-2 border-black dark:border-zinc-300 bg-white dark:bg-zinc-900 shadow-none font-mono text-xs divide-x-2 divide-black dark:divide-zinc-300">
+        <div className="absolute top-3 right-3 z-[1000] flex items-center rounded-md border border-[var(--border)] bg-[var(--surface)]/95 p-0.5 text-[11px] font-medium backdrop-blur-sm">
           <button
+            type="button"
             onClick={() => setMapStyle('canvas')}
-            className={`px-3 py-1 font-bold uppercase transition-colors cursor-pointer ${
+            className={`px-2.5 py-1 rounded-[4px] transition-colors cursor-pointer ${
               mapStyle === 'canvas'
-                ? 'bg-black text-white dark:bg-white dark:text-black'
-                : 'text-zinc-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
+                ? 'bg-[var(--ink)] text-[var(--bg)]'
+                : 'text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
-            [ MAP ]
+            Map
           </button>
           <button
+            type="button"
             onClick={() => setMapStyle('satellite')}
-            className={`px-3 py-1 font-bold uppercase transition-colors cursor-pointer ${
+            className={`px-2.5 py-1 rounded-[4px] transition-colors cursor-pointer ${
               mapStyle === 'satellite'
-                ? 'bg-[#d92626] text-white dark:bg-[#ef4444] dark:text-white'
-                : 'text-zinc-600 dark:text-zinc-400 hover:text-black dark:hover:text-white'
+                ? 'bg-[var(--ink)] text-[var(--bg)]'
+                : 'text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
-            [ SATELLITE ]
+            Satellite
           </button>
         </div>
       )}
 
-      {/* Modern Zoom & Reset Controls */}
-      <div className="absolute bottom-3 right-3 z-[1000] flex items-center border-2 border-black dark:border-zinc-300 bg-white dark:bg-zinc-900 shadow-none font-mono divide-x-2 divide-black dark:divide-zinc-300">
+      {/* Minimal zoom & reset controls */}
+      <div className="absolute bottom-3 right-3 z-[1000] flex flex-col rounded-md border border-[var(--border)] bg-[var(--surface)]/95 divide-y divide-[var(--border)] overflow-hidden backdrop-blur-sm">
         <button
+          type="button"
           onClick={handleZoomIn}
-          className="p-1.5 hover:bg-black hover:text-white dark:hover:bg-white dark:hover:text-black text-black dark:text-white transition-colors cursor-pointer"
-          title="Zoom In"
+          className="p-1.5 text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors cursor-pointer"
+          aria-label="Zoom in"
+          title="Zoom in"
         >
-          <ZoomIn className="w-4 h-4" />
+          <Plus className="w-3.5 h-3.5" />
         </button>
         <button
+          type="button"
           onClick={handleZoomOut}
-          className="p-1.5 hover:bg-black hover:text-white dark:hover:bg-white dark:hover:text-black text-black dark:text-white transition-colors cursor-pointer"
-          title="Zoom Out"
+          className="p-1.5 text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors cursor-pointer"
+          aria-label="Zoom out"
+          title="Zoom out"
         >
-          <ZoomOut className="w-4 h-4" />
+          <Minus className="w-3.5 h-3.5" />
         </button>
         <button
+          type="button"
           onClick={handleReset}
-          className="p-1.5 hover:bg-black hover:text-white dark:hover:bg-white dark:hover:text-black text-black dark:text-white transition-colors cursor-pointer"
-          title="Reset to Border"
+          className="p-1.5 text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors cursor-pointer"
+          aria-label="Reset view"
+          title="Reset view"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
