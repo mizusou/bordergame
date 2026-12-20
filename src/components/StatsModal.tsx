@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { GameStats } from '../types/game.ts';
+import { X } from 'lucide-react';
 
 interface StatsModalProps {
   isOpen: boolean;
@@ -7,104 +8,85 @@ interface StatsModalProps {
   stats: GameStats;
 }
 
-export const StatsModal: React.FC<StatsModalProps> = ({
-  isOpen,
-  onClose,
-  stats,
-}) => {
+export const StatsModal: React.FC<StatsModalProps> = ({ isOpen, onClose, stats }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const winRate =
-    stats.gamesPlayed > 0
-      ? Math.round((stats.gamesWon / stats.gamesPlayed) * 100)
-      : 0;
-
-  const maxDistributionCount = Math.max(
-    1,
-    ...Object.values(stats.guessDistribution)
-  );
+    stats.gamesPlayed > 0 ? Math.round((stats.gamesWon / stats.gamesPlayed) * 100) : 0;
+  const maxCount = Math.max(1, ...Object.values(stats.guessDistribution));
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in font-mono">
-      <div className="relative w-full max-w-md bg-white dark:bg-[#121318] border-4 border-black dark:border-zinc-300 p-6 shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_0px_rgba(255,255,255,0.15)] flex flex-col gap-4 text-black dark:text-zinc-100 sharp-box">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b-2 border-black dark:border-zinc-400 pb-2 text-xs font-bold uppercase">
-          <span className="text-[#d92626] dark:text-[#f87171] tracking-wider">
-            [ EXHIBITION RECORDS &amp; METRICS ]
-          </span>
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/45 animate-fade-in"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Stats"
+    >
+      <div
+        className="w-full max-w-sm rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl flex flex-col gap-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-[var(--ink)]">Stats</h2>
           <button
+            type="button"
             onClick={onClose}
-            className="p-0.5 hover:bg-black hover:text-white dark:hover:bg-white dark:hover:text-black transition-colors cursor-pointer"
+            className="p-1 -mr-1 rounded-md text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-muted)] transition-colors cursor-pointer"
+            aria-label="Close"
           >
-            [ ✕ ]
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* 4 stats numbers */}
-        <div className="grid grid-cols-4 gap-2 text-center text-xs">
-          <div className="border-2 border-black dark:border-zinc-400 p-2 bg-[#f4f3ee] dark:bg-zinc-900 sharp-box">
-            <div className="text-xl font-black text-black dark:text-white">{stats.gamesPlayed}</div>
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Played</div>
-          </div>
-
-          <div className="border-2 border-black dark:border-zinc-400 p-2 bg-[#f4f3ee] dark:bg-zinc-900 sharp-box">
-            <div className="text-xl font-black text-black dark:text-white">{winRate}%</div>
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Win %</div>
-          </div>
-
-          <div className="border-2 border-black dark:border-zinc-400 p-2 bg-[#f4f3ee] dark:bg-zinc-900 sharp-box">
-            <div className="text-xl font-black text-emerald-600 dark:text-emerald-400">{stats.currentStreak}</div>
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Streak</div>
-          </div>
-
-          <div className="border-2 border-black dark:border-zinc-400 p-2 bg-[#f4f3ee] dark:bg-zinc-900 sharp-box">
-            <div className="text-xl font-black text-black dark:text-white">{stats.maxStreak}</div>
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Max</div>
-          </div>
+        <div className="grid grid-cols-4 gap-2 text-center">
+          {[
+            { label: 'Played', value: stats.gamesPlayed },
+            { label: 'Win %', value: `${winRate}%` },
+            { label: 'Streak', value: stats.currentStreak },
+            { label: 'Best', value: stats.maxStreak },
+          ].map((item) => (
+            <div key={item.label} className="rounded-md bg-[var(--surface-muted)] py-2.5 px-1">
+              <div className="text-lg font-semibold font-mono text-[var(--ink)]">{item.value}</div>
+              <div className="text-[11px] text-[var(--muted)]">{item.label}</div>
+            </div>
+          ))}
         </div>
 
-        {/* Guess Distribution Bar Chart */}
-        <div className="flex flex-col gap-2 pt-2 border-t-2 border-black dark:border-zinc-400">
-          <div className="text-xs font-bold uppercase tracking-wider text-black dark:text-zinc-300">
-            RECORDED ATTEMPTS DISTRIBUTION
-          </div>
-
-          <div className="flex flex-col gap-1.5 pt-1">
-            {[1, 2, 3, 4, 5, 6].map((guessNum) => {
-              const count = stats.guessDistribution[guessNum] || 0;
-              const percent = Math.max(8, (count / maxDistributionCount) * 100);
-
+        <div className="flex flex-col gap-2">
+          <div className="text-xs font-medium text-[var(--muted)]">Guess distribution</div>
+          <div className="flex flex-col gap-1.5">
+            {[1, 2, 3, 4, 5, 6].map((n) => {
+              const count = stats.guessDistribution[n] || 0;
+              const widthPct = count > 0 ? Math.max(10, (count / maxCount) * 100) : 0;
               return (
-                <div key={guessNum} className="flex items-center gap-2 text-xs">
-                  <span className="w-5 text-black dark:text-zinc-300 font-mono font-bold text-right shrink-0">
-                    0{guessNum}
-                  </span>
-                  <div className="flex-1 border-2 border-black dark:border-zinc-400 bg-white dark:bg-zinc-900 h-6 flex items-center p-0.5 sharp-box">
-                    <div
-                      className={`h-full flex items-center justify-end px-2 text-[10px] font-bold transition-all ${
-                        count > 0
-                          ? 'bg-black text-white dark:bg-white dark:text-black'
-                          : 'text-zinc-400 dark:text-zinc-600'
-                      }`}
-                      style={{ width: `${percent}%` }}
-                    >
-                      {count}
-                    </div>
+                <div key={n} className="flex items-center gap-2 text-xs font-mono">
+                  <span className="w-3 text-[var(--muted)] text-right">{n}</span>
+                  <div className="flex-1 h-6 rounded-[4px] bg-[var(--surface-muted)] overflow-hidden flex items-center">
+                    {count > 0 ? (
+                      <div
+                        className="h-full bg-[var(--ink)] text-[var(--bg)] flex items-center justify-end px-2 text-[11px] font-medium transition-all"
+                        style={{ width: `${widthPct}%` }}
+                      >
+                        {count}
+                      </div>
+                    ) : (
+                      <span className="px-2 text-[11px] text-[var(--muted)]/60">0</span>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
-
-        {/* Close Button */}
-        <div className="pt-2">
-          <button
-            onClick={onClose}
-            className="w-full py-2.5 border-2 border-black dark:border-white bg-black hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black font-mono font-bold text-xs uppercase tracking-widest transition-colors cursor-pointer sharp-box"
-          >
-            [ CLOSE DOSSIER ]
-          </button>
         </div>
       </div>
     </div>

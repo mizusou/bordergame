@@ -4,54 +4,57 @@
 
 @layer base {
   :root {
-    --bg-paper: #edece6;
-    --text-ink: #0a0a0a;
-    --border-ink: #0a0a0a;
-    --accent-red: #d92626;
-  }
-
-  html {
-    background-color: #edece6;
-    min-height: 100%;
-    min-height: 100dvh;
+    --bg: #f6f5f2;
+    --surface: #ffffff;
+    --surface-muted: #efeee9;
+    --border: #dedcd4;
+    --border-strong: #171717;
+    --ink: #141414;
+    --muted: #6b6a64;
+    --accent: #c92a2a;
+    --accent-hover: #a61e1e;
+    --solved: #15803d;
   }
 
   html.dark {
-    background-color: #0d0e11;
+    --bg: #0e0f11;
+    --surface: #15171b;
+    --surface-muted: #1b1e23;
+    --border: #262930;
+    --border-strong: #6b7280;
+    --ink: #eceef2;
+    --muted: #858b98;
+    --accent: #ef4444;
+    --accent-hover: #dc2626;
+    --solved: #22c55e;
+  }
+
+  html,
+  body,
+  #root {
+    background-color: var(--bg);
+    color: var(--ink);
+    min-height: 100%;
+    min-height: 100dvh;
   }
 
   body {
-    background-color: #edece6;
-    min-height: 100%;
-    min-height: 100dvh;
-    font-family: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
 
-  html.dark body {
-    background-color: #0d0e11;
-  }
-
-  #root {
-    min-height: 100%;
-    min-height: 100dvh;
-    background-color: inherit;
-  }
-
-  code, pre, .font-mono {
-    font-family: 'Space Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
   }
 }
 
-/* Swiss / Neue Typographie Sharp Utilities */
-.sharp-box {
-  border-radius: 0 !important;
-}
-
-/* Animations */
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(2px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -60,31 +63,34 @@
 }
 
 .animate-fade-in {
-  animation: fadeIn 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Custom scrollbars */
+/* Subtle scrollbars */
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #0a0a0a;
+  background: var(--border);
+  border-radius: 3px;
 }
-.dark ::-webkit-scrollbar-thumb {
-  background: #52525b;
-}
-
-/* Leaflet Custom DivIcon Overrides */
-.custom-map-label {
-  background: transparent !important;
-  border: none !important;
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
-.square-endpoint-marker {
+/* Leaflet custom icon & container overrides */
+.leaflet-container {
+  font-family: 'Inter', system-ui, sans-serif;
+  background: transparent;
+}
+
+.custom-map-label,
+.custom-neighbor-label,
+.endpoint-marker {
   background: transparent !important;
   border: none !important;
 }

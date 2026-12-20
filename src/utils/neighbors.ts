@@ -1,10 +1,70 @@
-import bordersData from '../data/borders.json';
-import { BorderItem } from '../types/game.ts';
+import bordersMeta from '../data/borders_meta.json';
+import { BorderGeometryData, BorderItem, CountryInfo } from '../types/game.ts';
 import { toRadians, toDegrees } from './geo.ts';
 
-const borders: BorderItem[] = bordersData as BorderItem[];
+interface RawMetaBorder {
+  id: string;
+  key: string;
+  a: number;
+  b: number;
+  lengthKm: number;
+  midpoint: [number, number];
+  sideAAnchor: [number, number];
+  sideBAnchor: [number, number];
+  stubCount: number;
+}
+
+const rawMeta = bordersMeta as {
+  countries: CountryInfo[];
+  borders: RawMetaBorder[];
+};
+
+const borders: BorderItem[] = rawMeta.borders.map((rb) => ({
+  id: rb.id,
+  key: rb.key,
+  countryA: rawMeta.countries[rb.a],
+  countryB: rawMeta.countries[rb.b],
+  lengthKm: rb.lengthKm,
+  midpoint: rb.midpoint,
+  sideAAnchor: rb.sideAAnchor,
+  sideBAnchor: rb.sideBAnchor,
+  stubCount: rb.stubCount,
+}));
 
 export const allBorders = borders;
+
+const geometryCache = new Map<string, BorderGeometryData>();
+const geometryPromises = new Map<string, Promise<BorderGeometryData>>();
+
+export function getCachedBorderGeometry(key: string): BorderGeometryData | null {
+  return geometryCache.get(key) || null;
+}
+
+export function loadBorderGeometry(key: string): Promise<BorderGeometryData> {
+  const cached = geometryCache.get(key);
+  if (cached) return Promise.resolve(cached);
+
+  const inFlight = geometryPromises.get(key);
+  if (inFlight) return inFlight;
+
+  const promise = fetch(`/borders/${key}.json`)
+    .then((res) => {
+      if (!res.ok) throw new Error(`Failed to load border ${key}`);
+      return res.json() as Promise<BorderGeometryData>;
+    })
+    .then((data) => {
+      geometryCache.set(key, data);
+      geometryPromises.delete(key);
+      return data;
+    })
+    .catch((err) => {
+      geometryPromises.delete(key);
+      throw err;
+    });
+
+  geometryPromises.set(key, promise);
+  return promise;
+}
 
 // Map of unique countries
 export interface CountryOption {
@@ -53,13 +113,18 @@ for (const b of borders) {
   countryPointSamples.get(countryB.name)!.push(sideBAnchor || midpoint);
 }
 
-// Populate lookup map (ISO codes first, then exact names so names always win)
+const neighborListMap = new Map<string, string[]>();
+
+// Build lookup maps (ISO codes first, then exact names so names always win)
 for (const c of countryMap.values()) {
   if (c.isoA3) countryLookupMap.set(c.isoA3.toLowerCase(), c);
   if (c.isoA2) countryLookupMap.set(c.isoA2.toLowerCase(), c);
 }
 for (const c of countryMap.values()) {
   countryLookupMap.set(c.name.toLowerCase(), c);
+}
+for (const [name, set] of neighborMap.entries()) {
+  neighborListMap.set(name, Array.from(set).sort());
 }
 
 // Compute spherical average center for each country
@@ -100,11 +165,19 @@ export function resolveCountryName(input: string): string | null {
   return resolveCountry(input)?.name || null;
 }
 
+const EMPTY_NEIGHBORS: string[] = [];
+const EMPTY_NEIGHBOR_SET: ReadonlySet<string> = new Set();
+
 export function getLandNeighbors(countryName: string): string[] {
   const canonical = resolveCountryName(countryName);
-  if (!canonical) return [];
-  const neighbors = neighborMap.get(canonical);
-  return neighbors ? Array.from(neighbors).sort() : [];
+  if (!canonical) return EMPTY_NEIGHBORS;
+  return neighborListMap.get(canonical) || EMPTY_NEIGHBORS;
+}
+
+export function getLandNeighborSet(countryName: string): ReadonlySet<string> {
+  const canonical = resolveCountryName(countryName);
+  if (!canonical) return EMPTY_NEIGHBOR_SET;
+  return neighborMap.get(canonical) || EMPTY_NEIGHBOR_SET;
 }
 
 export function doShareLandBorder(c1: string, c2: string): boolean {
