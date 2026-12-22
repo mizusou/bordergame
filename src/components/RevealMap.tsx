@@ -26,6 +26,11 @@ const OPENFREEMAP_STYLE_URLS: Record<Theme, string> = {
   dark: 'https://tiles.openfreemap.org/styles/dark',
 };
 
+// Map Natural Earth ISO-A3 codes to OpenMapTiles/OSM adm0 codes where they differ
+const ISO_A3_TO_OSM: Record<string, string> = {
+  KOS: 'XKK',
+};
+
 const baseStyleCache: Partial<Record<Theme, StyleSpecification>> = {};
 const baseStylePromises: Partial<Record<Theme, Promise<StyleSpecification>>> = {};
 
@@ -628,9 +633,11 @@ const RevealMap: React.FC<RevealMapProps> = ({ theme, border, unlockedHints, isW
 
   // Exact vector pair filter against OpenFreeMap's boundary layer (adm0_l / adm0_r)
   const vectorPairFilter = useMemo<FilterSpecification | null>(() => {
-    const isoA = border.countryA.isoA3;
-    const isoB = border.countryB.isoA3;
-    if (!isoA || !isoB) return null;
+    const rawA = border.countryA.isoA3;
+    const rawB = border.countryB.isoA3;
+    if (!rawA || !rawB) return null;
+    const isoA = ISO_A3_TO_OSM[rawA] || rawA;
+    const isoB = ISO_A3_TO_OSM[rawB] || rawB;
     return [
       'all',
       ['==', ['get', 'admin_level'], 2],
@@ -1009,6 +1016,7 @@ const RevealMap: React.FC<RevealMapProps> = ({ theme, border, unlockedHints, isW
       zoom: 5,
       minZoom: 1.5,
       maxZoom: 17,
+      dragPan: true,
       dragRotate: false,
       pitchWithRotate: false,
       touchPitch: false,
@@ -1016,6 +1024,16 @@ const RevealMap: React.FC<RevealMapProps> = ({ theme, border, unlockedHints, isW
       fadeDuration: 150,
     });
     map.touchZoomRotate.disableRotation();
+
+    // Recover dragPan if the mouse button is released outside the map container
+    // (workaround for maplibre-gl v6.23 missing mouseupWindow binding on mousePan)
+    const handleWindowMouseUp = (e: MouseEvent) => {
+      if (e.target instanceof Node && !el.contains(e.target) && map.dragPan.isActive()) {
+        map.dragPan.disable();
+        map.dragPan.enable();
+      }
+    };
+    window.addEventListener('mouseup', handleWindowMouseUp);
 
     const fitReveal = () => {
       const bounds = borderBoundsRef.current;
@@ -1084,6 +1102,7 @@ const RevealMap: React.FC<RevealMapProps> = ({ theme, border, unlockedHints, isW
 
     return () => {
       if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
       resizeObserver.disconnect();
       for (const m of markersRef.current) m.remove();
       markersRef.current = [];
