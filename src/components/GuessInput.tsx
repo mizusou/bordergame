@@ -62,31 +62,23 @@ export const GuessInput: React.FC<GuessInputProps> = ({
     [resolvedCountry1]
   );
 
+  const matchesQuery = (c: (typeof allCountries)[number], q: string) =>
+    c.name.toLowerCase().includes(q) ||
+    c.isoA2.toLowerCase() === q ||
+    c.isoA3.toLowerCase() === q ||
+    c.aliases.some((alias) => alias.toLowerCase().includes(q));
+
   const suggestions1 = useMemo(() => {
     const q = query1.trim().toLowerCase();
     if (!q) return allCountries.slice(0, 10);
-    return allCountries
-      .filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.isoA2.toLowerCase() === q ||
-          c.isoA3.toLowerCase() === q
-      )
-      .slice(0, 10);
+    return allCountries.filter((c) => matchesQuery(c, q)).slice(0, 10);
   }, [query1]);
 
   const suggestions2 = useMemo(() => {
     const q = query2.trim().toLowerCase();
     const canonical1Lower = resolvedCountry1?.toLowerCase();
 
-    let list = q
-      ? allCountries.filter(
-          (c) =>
-            c.name.toLowerCase().includes(q) ||
-            c.isoA2.toLowerCase() === q ||
-            c.isoA3.toLowerCase() === q
-        )
-      : allCountries;
+    let list = q ? allCountries.filter((c) => matchesQuery(c, q)) : allCountries;
 
     if (canonical1Lower) {
       list = list.filter((c) => c.name.toLowerCase() !== canonical1Lower);

@@ -4,111 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import { BorderGeometryData, BorderItem } from '../types/game.ts';
 import { Plus, Minus, RotateCcw } from 'lucide-react';
 import { getClosestPointOnGeometry } from '../utils/geo.ts';
-import {
-  getCachedBorderGeometry,
-  getLandNeighbors,
-  loadBorderGeometry,
-} from '../utils/neighbors.ts';
-
-interface WorldRevealCache {
-  data: GeoJSON.FeatureCollection;
-  centroids: Map<string, [number, number]>;
-}
-
-let cachedWorldReveal: WorldRevealCache | null = null;
-let worldRevealPromise: Promise<WorldRevealCache> | null = null;
-
-function computeRingSignedAreaAndCentroid(
-  ring: Array<[number, number]>
-): { absArea: number; centroid: [number, number] } {
-  let signedArea = 0;
-  let cx = 0;
-  let cy = 0;
-  const n = ring.length;
-  for (let i = 0; i < n; i++) {
-    const [x0, y0] = ring[i];
-    const [x1, y1] = ring[(i + 1) % n];
-    const cross = x0 * y1 - x1 * y0;
-    signedArea += cross;
-    cx += (x0 + x1) * cross;
-    cy += (y0 + y1) * cross;
-  }
-  const area = signedArea * 0.5;
-  if (Math.abs(area) < 1e-9 || n === 0) {
-    let sx = 0;
-    let sy = 0;
-    for (const [x, y] of ring) {
-      sx += x;
-      sy += y;
-    }
-    return {
-      absArea: 0,
-      centroid: n > 0 ? [sx / n, sy / n] : [0, 0],
-    };
-  }
-  return {
-    absArea: Math.abs(area),
-    centroid: [cx / (6 * area), cy / (6 * area)],
-  };
-}
-
-function buildCentroidMap(data: GeoJSON.FeatureCollection): Map<string, [number, number]> {
-  const centroids = new Map<string, [number, number]>();
-  for (const feat of data.features || []) {
-    const name = feat.properties?.name;
-    const geom = feat.geometry;
-    if (!name || !geom) continue;
-
-    let bestCentroid: [number, number] | null = null;
-    if (geom.type === 'Polygon') {
-      const outerRing = geom.coordinates[0] as Array<[number, number]>;
-      if (outerRing?.length > 0) {
-        bestCentroid = computeRingSignedAreaAndCentroid(outerRing).centroid;
-      }
-    } else if (geom.type === 'MultiPolygon') {
-      let maxArea = -1;
-      for (const poly of geom.coordinates as Array<Array<Array<[number, number]>>>) {
-        const outerRing = poly[0];
-        if (outerRing?.length > 0) {
-          const { absArea, centroid } = computeRingSignedAreaAndCentroid(outerRing);
-          if (absArea > maxArea) {
-            maxArea = absArea;
-            bestCentroid = centroid;
-          }
-        }
-      }
-    }
-
-    if (bestCentroid) {
-      centroids.set(name, bestCentroid);
-    }
-  }
-  return centroids;
-}
-
-function loadWorldReveal(): Promise<WorldRevealCache> {
-  if (cachedWorldReveal) return Promise.resolve(cachedWorldReveal);
-  if (!worldRevealPromise) {
-    worldRevealPromise = fetch('/world_reveal.json')
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load world reveal data');
-        return res.json() as Promise<GeoJSON.FeatureCollection>;
-      })
-      .then((data) => {
-        const cache: WorldRevealCache = {
-          data,
-          centroids: buildCentroidMap(data),
-        };
-        cachedWorldReveal = cache;
-        return cache;
-      })
-      .catch((err) => {
-        worldRevealPromise = null;
-        throw err;
-      });
-  }
-  return worldRevealPromise;
-}
+import { getCachedBorderGeometry, loadBorderGeometry } from '../utils/neighbors.ts';
 
 function flattenAndStrideCoords(
   geom: GeoJSON.LineString | GeoJSON.MultiLineString,
@@ -154,25 +50,11 @@ function computeGeometryBounds(geom: GeoJSON.LineString | GeoJSON.MultiLineStrin
   return L.latLngBounds([minLat, minLon], [maxLat, maxLon]);
 }
 
-function createBadgeElement(
-  text: string,
-  variant: 'solved' | 'missed' | 'neighbor',
-  isDark: boolean
-): HTMLElement {
+function createSideBadgeElement(text: string): HTMLElement {
   const el = document.createElement('div');
   el.textContent = text;
-  if (variant === 'neighbor') {
-    el.className = isDark
-      ? 'px-2 py-0.5 rounded bg-zinc-900/85 text-zinc-300 border border-zinc-700 text-[10px] font-medium tracking-wide w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none'
-      : 'px-2 py-0.5 rounded bg-white/90 text-zinc-600 border border-zinc-300 text-[10px] font-medium tracking-wide w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none';
-    return el;
-  }
-
-  const colorClass =
-    variant === 'missed'
-      ? 'bg-[#c92a2a] text-white border-[#a61e1e]'
-      : 'bg-emerald-700 text-white border-emerald-800';
-  el.className = `px-2.5 py-1 rounded ${colorClass} border text-[11px] font-semibold tracking-tight w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none shadow-sm`;
+  el.className =
+    'px-2.5 py-1 rounded bg-emerald-700 text-white border border-emerald-800 text-[11px] font-semibold tracking-tight w-max -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none shadow-sm';
   return el;
 }
 
@@ -182,8 +64,6 @@ interface LeafletMapProps {
   unlockedHints: number;
   lockedCountry: string | null;
   guessedCountries: string[];
-  isGameOver: boolean;
-  isWon: boolean;
 }
 
 export const LeafletMap: React.FC<LeafletMapProps> = ({
@@ -192,29 +72,19 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   unlockedHints,
   lockedCountry,
   guessedCountries,
-  isGameOver,
-  isWon,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const canvasRendererRef = useRef<L.Canvas | null>(null);
   const themeRef = useRef<'light' | 'dark'>(theme);
   themeRef.current = theme;
 
   const fittedRef = useRef(false);
-  const fittedRevealRef = useRef(false);
 
-  // Separate layer groups so changing one aspect never rebuilds heavy layers
-  const tileLayerRef = useRef<L.Layer | null>(null);
-  const tileKeyRef = useRef<string | null>(null);
   const gridLayerRef = useRef<L.GridLayer | null>(null);
-  const revealLayerRef = useRef<L.LayerGroup | null>(null);
   const borderLayerRef = useRef<L.LayerGroup | null>(null);
   const stubsLayerRef = useRef<L.LayerGroup | null>(null);
   const labelsLayerRef = useRef<L.LayerGroup | null>(null);
 
-  const [mapStyle, setMapStyle] = useState<'canvas' | 'satellite'>('canvas');
-  const [worldReveal, setWorldReveal] = useState<WorldRevealCache | null>(() => cachedWorldReveal);
   const [geomData, setGeomData] = useState<BorderGeometryData | null>(() =>
     getCachedBorderGeometry(border.key)
   );
@@ -270,18 +140,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const borderBoundsRef = useRef<L.LatLngBounds | null>(null);
   borderBoundsRef.current = borderBounds;
 
-  // Lazy-load world reveal polygons only when the round ends
-  useEffect(() => {
-    if (!isGameOver || cachedWorldReveal) return;
-    let cancelled = false;
-    loadWorldReveal().then((cache) => {
-      if (!cancelled) setWorldReveal(cache);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isGameOver]);
-
   // Initialize Leaflet map once per mounted component (parent keys on mode + border.id)
   useEffect(() => {
     const el = containerRef.current;
@@ -296,15 +154,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       attributionControl: false,
       minZoom: 2,
       maxZoom: 18,
-      zoomSnap: 0.25,
-      zoomDelta: 0.5,
+      zoomSnap: 1,
+      zoomDelta: 1,
+      wheelDebounceTime: 25,
       preferCanvas: false,
     });
-
-    const revealPane = map.createPane('revealPane');
-    revealPane.style.zIndex = '350';
-    revealPane.style.pointerEvents = 'none';
-    canvasRendererRef.current = L.canvas({ pane: 'revealPane', padding: 0.5 });
 
     const getFitPadding = (): [number, number] => {
       const w = map.getSize().x;
@@ -368,7 +222,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     grid.addTo(map);
     gridLayerRef.current = grid;
 
-    revealLayerRef.current = L.layerGroup().addTo(map);
     stubsLayerRef.current = L.layerGroup().addTo(map);
     borderLayerRef.current = L.layerGroup().addTo(map);
     labelsLayerRef.current = L.layerGroup().addTo(map);
@@ -380,16 +233,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
-      canvasRendererRef.current = null;
-      tileLayerRef.current = null;
-      tileKeyRef.current = null;
       gridLayerRef.current = null;
-      revealLayerRef.current = null;
       stubsLayerRef.current = null;
       borderLayerRef.current = null;
       labelsLayerRef.current = null;
       fittedRef.current = false;
-      fittedRevealRef.current = false;
     };
   }, [border.midpoint]);
 
@@ -402,124 +250,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
   }, [theme]);
 
-  // Basemap tiles: only swap when game-over state, style, or canvas theme actually changes
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    if (!isGameOver) {
-      if (tileLayerRef.current) {
-        map.removeLayer(tileLayerRef.current);
-        tileLayerRef.current = null;
-        tileKeyRef.current = null;
-      }
-      if (gridLayerRef.current && !map.hasLayer(gridLayerRef.current)) {
-        gridLayerRef.current.addTo(map);
-      }
-      return;
-    }
-
-    if (gridLayerRef.current && map.hasLayer(gridLayerRef.current)) {
-      map.removeLayer(gridLayerRef.current);
-    }
-
-    const desiredKey = mapStyle === 'satellite' ? 'satellite' : `canvas-${theme}`;
-    if (tileKeyRef.current === desiredKey) return;
-
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
-      tileLayerRef.current = null;
-    }
-
-    if (mapStyle === 'satellite') {
-      const satLayer = L.tileLayer(
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        { maxZoom: 18 }
-      );
-      satLayer.addTo(map);
-      tileLayerRef.current = satLayer;
-    } else if (theme === 'light') {
-      const group = L.layerGroup([
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16 }
-        ),
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16, opacity: 0.16 }
-        ),
-      ]);
-      group.addTo(map);
-      tileLayerRef.current = group;
-    } else {
-      const group = L.layerGroup([
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16 }
-        ),
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16, opacity: 0.16 }
-        ),
-      ]);
-      group.addTo(map);
-      tileLayerRef.current = group;
-    }
-    tileKeyRef.current = desiredKey;
-  }, [isGameOver, mapStyle, theme]);
-
-  // World reveal polygons (rendered on Canvas for smooth 60fps pan/zoom)
-  useEffect(() => {
-    const group = revealLayerRef.current;
-    const renderer = canvasRendererRef.current;
-    if (!group) return;
-    group.clearLayers();
-    if (!isGameOver || !worldReveal || !renderer) return;
-
-    const isDark = theme === 'dark';
-    const countriesLayer = L.geoJSON(worldReveal.data as any, {
-      renderer,
-      interactive: false,
-      style: (feature) => {
-        const name = feature?.properties?.name;
-        const isTarget = name === border.countryA.name || name === border.countryB.name;
-        return {
-          color: isTarget
-            ? isDark
-              ? '#ffffff'
-              : '#141414'
-            : isDark
-            ? '#71717a'
-            : '#52525b',
-          weight: isTarget ? 2 : 1,
-          opacity: isTarget ? 0.95 : 0.45,
-          fillColor: isTarget ? (isWon ? '#16a34a' : '#dc2626') : 'transparent',
-          fillOpacity: isTarget ? 0.08 : 0,
-        };
-      },
-    } as L.GeoJSONOptions);
-    group.addLayer(countriesLayer);
-
-    const neighbors = new Set([
-      ...getLandNeighbors(border.countryA.name),
-      ...getLandNeighbors(border.countryB.name),
-    ]);
-    neighbors.delete(border.countryA.name);
-    neighbors.delete(border.countryB.name);
-
-    for (const neighborName of neighbors) {
-      const centroid = worldReveal.centroids.get(neighborName);
-      if (!centroid) continue;
-      const [centerLon, centerLat] = centroid;
-      const nIcon = L.divIcon({
-        className: 'custom-neighbor-label',
-        html: createBadgeElement(neighborName, 'neighbor', isDark),
-        iconSize: [0, 0],
-      });
-      group.addLayer(L.marker([centerLat, centerLon], { icon: nIcon, interactive: false }));
-    }
-  }, [isGameOver, isWon, theme, worldReveal, border.countryA.name, border.countryB.name]);
-
   // Main border line + endpoint markers
   useEffect(() => {
     const group = borderLayerRef.current;
@@ -529,22 +259,16 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     if (!geomData || !borderBounds) return;
 
     const isLight = theme === 'light';
-    const lineColor = isGameOver
-      ? isWon
-        ? '#16a34a'
-        : '#c92a2a'
-      : isLight
-      ? '#141414'
-      : '#f4f4f5';
+    const lineColor = isLight ? '#141414' : '#f4f4f5';
 
-    if (!isLight || isGameOver) {
+    if (!isLight) {
       group.addLayer(
         L.geoJSON(geomData.geometry as any, {
           interactive: false,
           style: {
             color: lineColor,
             weight: 7,
-            opacity: isGameOver ? 0.25 : 0.14,
+            opacity: 0.14,
             lineCap: 'round',
             lineJoin: 'round',
           },
@@ -580,18 +304,12 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       group.addLayer(L.marker([lat, lon], { icon, interactive: false }));
     }
 
-    if (borderBounds.isValid() && map.getSize().x > 20) {
+    if (borderBounds.isValid() && map.getSize().x > 20 && !fittedRef.current) {
       const pad: [number, number] = map.getSize().x < 500 ? [40, 40] : [64, 64];
-      if (isGameOver && !fittedRevealRef.current) {
-        fittedRevealRef.current = true;
-        fittedRef.current = true;
-        map.flyToBounds(borderBounds.pad(1.1), { duration: 1.1 });
-      } else if (!fittedRef.current) {
-        fittedRef.current = true;
-        map.fitBounds(borderBounds, { padding: pad, animate: false });
-      }
+      fittedRef.current = true;
+      map.fitBounds(borderBounds, { padding: pad, animate: false });
     }
-  }, [geomData, borderBounds, isGameOver, isWon, theme]);
+  }, [geomData, borderBounds, theme]);
 
   // Context stubs (Hint 2)
   useEffect(() => {
@@ -615,7 +333,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
   }, [geomData, unlockedHints, theme]);
 
-  // Dynamic country side labels (half-match or game-over) with rAF throttling
+  // Dynamic country side labels (half-match during guessing) with rAF throttling
   useEffect(() => {
     const map = mapRef.current;
     const group = labelsLayerRef.current;
@@ -623,19 +341,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     group.clearLayers();
 
     const showA =
-      isGameOver ||
-      lockedCountry === border.countryA.name ||
-      guessedCountries.includes(border.countryA.name);
+      lockedCountry === border.countryA.name || guessedCountries.includes(border.countryA.name);
     const showB =
-      isGameOver ||
-      lockedCountry === border.countryB.name ||
-      guessedCountries.includes(border.countryB.name);
+      lockedCountry === border.countryB.name || guessedCountries.includes(border.countryB.name);
 
     if (!showA && !showB) return;
 
-    const isDark = theme === 'dark';
-    const variant: 'solved' | 'missed' = isGameOver && !isWon ? 'missed' : 'solved';
-    const accentStroke = variant === 'missed' ? '#c92a2a' : '#15803d';
+    const accentStroke = '#15803d';
 
     const createSide = (
       name: string,
@@ -660,7 +372,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       const marker = L.marker([anchor[1], anchor[0]], {
         icon: L.divIcon({
           className: 'custom-map-label',
-          html: createBadgeElement(name, variant, isDark),
+          html: createSideBadgeElement(name),
           iconSize: [0, 0],
         }),
         interactive: false,
@@ -755,9 +467,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     sampledCoords,
     lockedCountry,
     guessedCountries,
-    isGameOver,
-    isWon,
-    theme,
   ]);
 
   const handleZoomIn = () => mapRef.current?.zoomIn();
@@ -766,11 +475,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     const map = mapRef.current;
     if (!map || !borderBounds || !borderBounds.isValid()) return;
     const pad: [number, number] = map.getSize().x < 500 ? [40, 40] : [64, 64];
-    if (isGameOver) {
-      map.flyToBounds(borderBounds.pad(1.1), { duration: 0.5 });
-    } else {
-      map.fitBounds(borderBounds, { padding: pad, animate: true });
-    }
+    map.fitBounds(borderBounds, { padding: pad, animate: true });
   };
 
   return (
@@ -796,34 +501,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         </svg>
         <span className="text-[10px] font-mono font-medium leading-none opacity-80">N</span>
       </div>
-
-      {/* Map / Satellite toggle (revealed after round ends) */}
-      {isGameOver && (
-        <div className="absolute top-3 right-3 z-[1000] flex items-center rounded-md border border-[var(--border)] bg-[var(--surface)]/95 p-0.5 text-[11px] font-medium backdrop-blur-sm">
-          <button
-            type="button"
-            onClick={() => setMapStyle('canvas')}
-            className={`px-2.5 py-1 rounded-[4px] transition-colors cursor-pointer ${
-              mapStyle === 'canvas'
-                ? 'bg-[var(--ink)] text-[var(--bg)]'
-                : 'text-[var(--muted)] hover:text-[var(--ink)]'
-            }`}
-          >
-            Map
-          </button>
-          <button
-            type="button"
-            onClick={() => setMapStyle('satellite')}
-            className={`px-2.5 py-1 rounded-[4px] transition-colors cursor-pointer ${
-              mapStyle === 'satellite'
-                ? 'bg-[var(--ink)] text-[var(--bg)]'
-                : 'text-[var(--muted)] hover:text-[var(--ink)]'
-            }`}
-          >
-            Satellite
-          </button>
-        </div>
-      )}
 
       {/* Minimal zoom & reset controls */}
       <div className="absolute bottom-3 right-3 z-[1000] flex flex-col rounded-md border border-[var(--border)] bg-[var(--surface)]/95 divide-y divide-[var(--border)] overflow-hidden backdrop-blur-sm">

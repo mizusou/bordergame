@@ -22,12 +22,22 @@ COUNTRIES_FILE = os.path.join(CACHE_DIR, "countries_50m.geojson")
 
 OUT_BORDERS_META_FILE = "src/data/borders_meta.json"
 OUT_BORDERS_DIR = "public/borders"
-OUT_WORLD_REVEAL_FILE = "public/world_reveal.json"
 
 EXCLUDED_ENTITIES = {
     "Hong Kong", "Macao", "Siachen Glacier", "Baikonur", "Sint Maarten", "St-Martin",
     "Cyprus U.N. Buffer Zone", "Cyprus No Mans Area", "Brazilian Island", "Antarctica",
     "Vatican", "Monaco", "Gibraltar", "Akrotiri", "Dhekelia", "Clipperton I.", "Somaliland"
+}
+
+# Expand Natural Earth's abbreviated cartographic NAME values to full names
+DISPLAY_NAME_OVERRIDES = {
+    'W. Sahara': 'Western Sahara',
+    'S. Sudan': 'South Sudan',
+    'Eq. Guinea': 'Equatorial Guinea',
+    'Dominican Rep.': 'Dominican Republic',
+    'Dem. Rep. Congo': 'Democratic Republic of the Congo',
+    'Central African Rep.': 'Central African Republic',
+    'Bosnia and Herz.': 'Bosnia and Herzegovina',
 }
 
 def download_if_missing(url, dest_path):
@@ -104,9 +114,10 @@ def main():
 
     for c in countries_data['features']:
         p = c['properties']
-        name = p.get('NAME')
-        if not name or name in EXCLUDED_ENTITIES or p.get('TYPE') == 'Dependency':
+        raw_name = p.get('NAME')
+        if not raw_name or raw_name in EXCLUDED_ENTITIES or p.get('TYPE') == 'Dependency':
             continue
+        name = DISPLAY_NAME_OVERRIDES.get(raw_name, raw_name)
         c_geom = shape(c['geometry'])
         country_features[name] = {
             'props': p,
@@ -119,7 +130,8 @@ def main():
         }
         if p.get('ADM0_A3'): country_by_adm0[p['ADM0_A3']] = name
         if p.get('ISO_A3') and p['ISO_A3'] != '-99': country_by_adm0[p['ISO_A3']] = name
-        if p.get('NAME'): country_by_name[p['NAME'].lower()] = name
+        country_by_name[raw_name.lower()] = name
+        country_by_name[name.lower()] = name
         if p.get('NAME_LONG'): country_by_name[p['NAME_LONG'].lower()] = name
         if p.get('ADMIN'): country_by_name[p['ADMIN'].lower()] = name
         if p.get('SOVEREIGNT'): country_by_name[p['SOVEREIGNT'].lower()] = name
@@ -148,7 +160,14 @@ def main():
         'Republic of Korea': 'South Korea',
         'United Republic of Tanzania': 'Tanzania',
         'Congo': 'Republic of the Congo',
-        'Democratic Republic of the Congo': 'Dem. Rep. Congo',
+        'Democratic Republic of the Congo': 'Democratic Republic of the Congo',
+        'Dem. Rep. Congo': 'Democratic Republic of the Congo',
+        'W. Sahara': 'Western Sahara',
+        'S. Sudan': 'South Sudan',
+        'Eq. Guinea': 'Equatorial Guinea',
+        'Dominican Rep.': 'Dominican Republic',
+        'Central African Rep.': 'Central African Republic',
+        'Bosnia and Herz.': 'Bosnia and Herzegovina',
         'Czech Republic': 'Czechia',
         'Macedonia': 'North Macedonia',
         'The Gambia': 'Gambia',
@@ -232,6 +251,11 @@ def main():
         simplified_geom = main_geom.simplify(0.008, preserve_topology=True)
         if simplified_geom.is_empty:
             simplified_geom = main_geom
+
+        # Align Algeria–Western Sahara to the treaty meridian 8°40'00"W (-8.6667) matching OSM
+        if (name1, name2) == ('Algeria', 'Western Sahara'):
+            simplified_geom = LineString([[-8.6667, 27.2854], [-8.6667, 27.6614]])
+            kept_geoms = [simplified_geom]
 
         primary_line = kept_geoms[0]
 
@@ -476,36 +500,6 @@ def main():
         json.dump({"countries": countries_list, "borders": meta_borders}, f, separators=(',', ':'))
     print(f"Saved {OUT_BORDERS_META_FILE} ({os.path.getsize(OUT_BORDERS_META_FILE) / 1024:.1f} KB)")
     print(f"Saved {len(meta_borders)} geometry files in {OUT_BORDERS_DIR}/")
-
-    # Build world reveal GeoJSON (using merged country_features so Somalia includes Somaliland)
-    print("Building lightweight world reveal GeoJSON...")
-    world_features = []
-    for name, c_info in country_features.items():
-        c_geom = c_info['geom']
-        simplified_world = c_geom.simplify(0.04, preserve_topology=True)
-        if simplified_world.is_empty:
-            simplified_world = c_geom
-
-        world_features.append({
-            "type": "Feature",
-            "properties": {
-                "name": name,
-                "isoA2": c_info['isoA2'],
-                "isoA3": c_info['isoA3'],
-                "continent": c_info['continent'],
-                "region": c_info['region']
-            },
-            "geometry": clean_geojson_geometry(mapping(simplified_world), precision=3)
-        })
-
-    world_reveal = {
-        "type": "FeatureCollection",
-        "features": world_features
-    }
-
-    with open(OUT_WORLD_REVEAL_FILE, "w", encoding="utf-8") as f:
-        json.dump(world_reveal, f, separators=(',', ':'))
-    print(f"Saved {OUT_WORLD_REVEAL_FILE} ({os.path.getsize(OUT_WORLD_REVEAL_FILE) / 1024:.1f} KB)")
     print("=== Pipeline Complete ===")
 
 if __name__ == '__main__':

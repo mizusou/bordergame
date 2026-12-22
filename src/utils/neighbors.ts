@@ -73,7 +73,30 @@ export interface CountryOption {
   isoA3: string;
   continent: string;
   region: string;
+  aliases: string[];
 }
+
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  'Western Sahara': ['W. Sahara', 'W Sahara'],
+  'South Sudan': ['S. Sudan', 'S Sudan'],
+  'Equatorial Guinea': ['Eq. Guinea', 'Eq Guinea'],
+  'Dominican Republic': ['Dominican Rep.', 'Dominican Rep'],
+  'Democratic Republic of the Congo': ['Dem. Rep. Congo', 'DRC', 'DR Congo'],
+  'Central African Republic': ['Central African Rep.', 'CAR'],
+  'Bosnia and Herzegovina': ['Bosnia and Herz.', 'Bosnia'],
+  'United States of America': ['USA', 'United States', 'U.S.', 'U.S.A.'],
+  'Congo': ['Republic of the Congo'],
+  'Czechia': ['Czech Republic'],
+  "Côte d'Ivoire": ['Ivory Coast', "Cote d'Ivoire"],
+  'eSwatini': ['Swaziland'],
+  'Timor-Leste': ['East Timor'],
+  'North Macedonia': ['Macedonia'],
+  'United Kingdom': ['UK', 'Great Britain', 'Britain'],
+  'Russia': ['Russian Federation'],
+  'Gambia': ['The Gambia'],
+  'Brunei': ['Brunei Darussalam'],
+  'Laos': ['Lao PDR'],
+};
 
 const countryMap = new Map<string, CountryOption>();
 const countryLookupMap = new Map<string, CountryOption>();
@@ -91,10 +114,16 @@ for (const b of borders) {
   const { countryA, countryB, midpoint, sideAAnchor, sideBAnchor } = b;
 
   if (!countryMap.has(countryA.name)) {
-    countryMap.set(countryA.name, countryA);
+    countryMap.set(countryA.name, {
+      ...countryA,
+      aliases: COUNTRY_ALIASES[countryA.name] || [],
+    });
   }
   if (!countryMap.has(countryB.name)) {
-    countryMap.set(countryB.name, countryB);
+    countryMap.set(countryB.name, {
+      ...countryB,
+      aliases: COUNTRY_ALIASES[countryB.name] || [],
+    });
   }
 
   // Neighbors
@@ -115,10 +144,13 @@ for (const b of borders) {
 
 const neighborListMap = new Map<string, string[]>();
 
-// Build lookup maps (ISO codes first, then exact names so names always win)
+// Build lookup maps (ISO codes & aliases first, then exact names so names always win)
 for (const c of countryMap.values()) {
   if (c.isoA3) countryLookupMap.set(c.isoA3.toLowerCase(), c);
   if (c.isoA2) countryLookupMap.set(c.isoA2.toLowerCase(), c);
+  for (const alias of c.aliases) {
+    countryLookupMap.set(alias.toLowerCase(), c);
+  }
 }
 for (const c of countryMap.values()) {
   countryLookupMap.set(c.name.toLowerCase(), c);
